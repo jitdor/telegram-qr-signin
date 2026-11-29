@@ -133,6 +133,11 @@ A key is how a site proves who it is to the hub: `Authorization: Bearer tqk_<sit
   it on the site's page.
 - **Keep it in a secret** (`wrangler secret put HUB_KEY`), not in the repository. The key is logged
   nowhere by the hub; the audit log records that a key was made, not what it was.
+- **A wrong key is noted.** A call with a well-formed key for a real site that does not match is
+  written to the audit log as `key.refused`, with the caller's address when the platform reports one:
+  it is a site still holding a replaced key, or someone guessing. There is at most one entry per site
+  per hour, because the API answers anyone and the log keeps a fixed number of entries; a missing or
+  malformed key, or one naming a site that does not exist or has no key, is not logged at all.
 
 ## The console
 
@@ -366,7 +371,8 @@ ask for access.
   site ids are validated, and nothing from a form reaches SQL except as a bound parameter.
 - **Audit**: every mutation is logged with the acting admin's id, shown in the console as their name
   when they have one (see [Roles](#roles)). A failing log write never undoes
-  or hides the change itself.
+  or hides the change itself. A site's own block changes and refused keys are logged too, with no admin
+  against them.
 
 ## Behaviours worth knowing
 
@@ -513,7 +519,7 @@ the whole contract for a site in another language. All bodies and answers are JS
 
 | Status | Meaning |
 | --- | --- |
-| `401` | The key is missing, malformed or wrong. Always the same answer, whatever was wrong |
+| `401` | The key is missing, malformed or wrong. Always the same answer, whatever was wrong. A wrong key for a real site is also audited (see [Site keys](#site-keys)) |
 | `403` | `origin_not_allowed`, or `namespace_disabled` |
 | `400`, `413`, `405`, `404` | A bad request, a body over 4 KB, the wrong method, an unknown route |
 | `503` + `Retry-After: 5` | The hub could not read its own data. Retry |

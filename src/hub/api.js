@@ -26,6 +26,15 @@ const MAX_BODY_BYTES = 4096;
 /** A sign-in is good for ten minutes by default; no site may ask the hub to hold one longer than this. */
 export const MAX_LOGIN_TTL_SECONDS = 900;
 
+/**
+ * A wrong key for a real site is written to the audit log, but at most once per site in this long.
+ * The API answers anyone, and the log keeps a fixed number of entries, so logging every refusal
+ * would let a stranger push the real history out of it.
+ */
+export const KEY_REFUSAL_AUDIT_SECONDS = 3600;
+/** How far back in the log the "already said so" check looks. */
+const KEY_REFUSAL_LOOKBACK = 100;
+
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=UTF-8",
   "Cache-Control": "no-store",
@@ -66,8 +75,41 @@ export function createHubApi({ registry, store, apiPath, onError = defaultOnErro
       onError(err);
       return unavailable();
     }
-    if (!stored || !site || !timingSafeEqualHex(presented, stored.hash)) return refuse();
+    if (!stored || !site) return refuse();
+    if (!timingSafeEqualHex(presented, stored.hash)) {
+      await noteRefusedKey(parsed.namespace, request);
+      return refuse();
+    }
     return { namespace: parsed.namespace, site };
+  }
+
+  // Isolate-local memory of what was logged when: it saves the log read on a burst of bad calls. The
+  // log itself is the real check, since another isolate may have written the entry.
+  const refusalLogged = new Map();
+
+  /**
+   * Records that a well-formed key naming a real site was wrong: a site still holding a replaced key,
+   * or someone guessing. Nothing else is logged (no key, a malformed one, a site that does not exist
+   * or has no key), because anyone can send those and they say nothing about a site.
+   */
+  async function noteRefusedKey(namespace, request) {
+    const since = now() - KEY_REFUSAL_AUDIT_SECONDS;
+    if (refusalLogged.get(namespace) > since) return;
+    try {
+      const recent = await registry.listAudit({ limit: KEY_REFUSAL_LOOKBACK });
+      const last = recent.find((entry) => entry.action === "key.refused" && entry.target === namespace && entry.at > since);
+      if (last) {
+        refusalLogged.set(namespace, last.at);
+        return;
+      }
+      refusalLogged.set(namespace, now());
+      // The caller's address as the platform reports it; only as good as the proxy in front of the hub.
+      const ip = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "").split(",")[0].trim();
+      const from = /^[0-9A-Fa-f:.]{2,45}$/.test(ip) ? ` from ${ip}` : "";
+      await registry.appendAudit({ actor: null, action: "key.refused", target: namespace, detail: `wrong key${from}; further refusals are not logged for an hour` });
+    } catch (err) {
+      onError(err); // the refusal stands; a log failure must not turn it into anything else
+    }
   }
 
   async function readBody(request) {

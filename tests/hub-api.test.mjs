@@ -8,7 +8,7 @@ import { createHub } from "../src/hub/hub.js";
 import { MemoryHubStore } from "../src/hub/store.js";
 import { MemoryLoginStore } from "../src/stores/memory.js";
 import { generateSiteKey, hashSiteKey, parseSiteKey } from "../src/hub/validate.js";
-import { MAX_LOGIN_TTL_SECONDS } from "../src/hub/api.js";
+import { KEY_REFUSAL_AUDIT_SECONDS, MAX_LOGIN_TTL_SECONDS, createHubApi } from "../src/hub/api.js";
 import { makeFakeTelegram } from "./helpers.mjs";
 import { ALICE, BOB, MALLORY, ORIGIN, ROOT, makeHub, startUpdate, webhookRequest } from "./hub-helpers.mjs";
 
@@ -74,6 +74,60 @@ test("the key is accepted only as a Bearer header", async () => {
   }
   assert.equal((await call(ctx, null, "GET", "/site", undefined, { Authorization: `bearer ${ctx.keys.acme}` })).status, 200, "the scheme is case-insensitive");
   assert.equal((await ctx.hub.fetch(new Request(`${API}/site?key=${ctx.keys.acme}`))).status, 401, "never from the URL, where it would be logged");
+});
+
+test("a wrong key for a real site is audited, once an hour per site, and nothing else is", async () => {
+  const ctx = await setup();
+  const wrongAcme = "tqk_acme_" + "0".repeat(64);
+  const refusals = async () => (await ctx.registry.listAudit({ limit: 100 })).filter((e) => e.action === "key.refused");
+
+  // Anyone can send these, and none of them is about a site's key.
+  for (const key of [null, "nonsense", "tqk_ghost_" + "1".repeat(64), `${ctx.keys.acme}x`]) await call(ctx, key, "GET", "/site");
+  await ctx.registry.createNamespace({ namespace: "keyless", name: "Keyless", origins: ["https://keyless.example"] });
+  await call(ctx, "tqk_keyless_" + "2".repeat(64), "GET", "/site");
+  assert.deepEqual(await refusals(), []);
+
+  assert.equal((await call(ctx, wrongAcme, "GET", "/site", undefined, { "CF-Connecting-IP": "203.0.113.7" })).status, 401);
+  for (let i = 0; i < 20; i++) await call(ctx, "tqk_acme_" + String(i).padStart(64, "3"), "POST", "/logins", {});
+  let log = await refusals();
+  assert.equal(log.length, 1, "a flood of guesses is one entry, so it cannot push the real history out");
+  assert.equal(log[0].target, "acme");
+  assert.equal(log[0].actor, null);
+  assert.match(log[0].detail, /^wrong key from 203\.0\.113\.7;/);
+  assert.ok(!log[0].detail.includes("0".repeat(16)), "the key that was tried never goes in the log");
+
+  await call(ctx, "tqk_forum_" + "0".repeat(64), "GET", "/site", undefined, { "X-Forwarded-For": "<script>, 10.0.0.1" });
+  log = await refusals();
+  assert.equal(log.length, 2, "each site has its own hour");
+  assert.equal(log[0].target, "forum");
+  assert.match(log[0].detail, /^wrong key;/, "an address that is not an address is left out");
+
+  assert.equal((await call(ctx, ctx.keys.acme, "GET", "/site")).status, 200, "the right key still works, and is not logged");
+  assert.equal((await refusals()).length, 2);
+});
+
+test("the hourly limit on refusal entries holds across isolates, lapses, and survives a broken log", async () => {
+  const ctx = await setup();
+  let clock = now();
+  const make = (registry = ctx.registry, errors = []) => ({ api: createHubApi({ registry, store: ctx.store, apiPath: "/hub-api", now: () => clock, onError: (e) => errors.push(e) }), errors });
+  const bad = (api) => api.handle(new Request(`${API}/site`, { headers: { Authorization: "Bearer tqk_acme_" + "0".repeat(64) } }));
+  const refusals = async () => (await ctx.registry.listAudit({ limit: 100 })).filter((e) => e.action === "key.refused");
+
+  await bad(make().api);
+  await bad(make().api); // a second isolate has no memory of the first; the log is what it goes by
+  assert.equal((await refusals()).length, 1);
+
+  // The clock here is the API's; the memory store stamps entries itself, so age the entry by hand.
+  ctx.registry.audit.find((e) => e.action === "key.refused").at = clock - KEY_REFUSAL_AUDIT_SECONDS - 1;
+  await bad(make().api);
+  assert.equal((await refusals()).length, 2, "an hour on, it is said again");
+
+  const broken = Object.create(ctx.registry);
+  broken.listAudit = async () => { throw new Error("log down"); };
+  const { api, errors } = make(broken);
+  const response = await bad(api);
+  assert.equal(response.status, 401, "a log that cannot be read does not change the answer");
+  assert.equal(errors.length, 1);
 });
 
 test("the registry keeps a hash of each key, never the key", async () => {

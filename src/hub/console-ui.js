@@ -75,7 +75,7 @@ export function avatar(label, seed = label, size = "md") {
 /** The icon that stands for an audit entry, by the part of the action before the dot. */
 export function activityIcon(action) {
   const kind = String(action).split(".")[0];
-  return { site: "grid", origin: "globe", grant: "users", block: "ban", request: "bell", admin: "shield" }[kind] ?? "activity";
+  return { site: "grid", origin: "globe", grant: "users", block: "ban", request: "bell", admin: "shield", key: "key" }[kind] ?? "activity";
 }
 
 // --- The page shell ----------------------------------------------------------------------------

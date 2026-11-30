@@ -122,12 +122,53 @@ test("the hourly limit on refusal entries holds across isolates, lapses, and sur
   await bad(make().api);
   assert.equal((await refusals()).length, 2, "an hour on, it is said again");
 
+  ctx.registry.audit.find((e) => e.action === "key.refused" && e.at >= clock).at = clock - KEY_REFUSAL_AUDIT_SECONDS - 1;
   const broken = Object.create(ctx.registry);
-  broken.listAudit = async () => { throw new Error("log down"); };
+  let down = true;
+  broken.appendAuditOnce = async (...args) => {
+    if (down) throw new Error("log down");
+    return ctx.registry.appendAuditOnce(...args);
+  };
   const { api, errors } = make(broken);
   const response = await bad(api);
-  assert.equal(response.status, 401, "a log that cannot be read does not change the answer");
+  assert.equal(response.status, 401, "a log that cannot be written does not change the answer");
   assert.equal(errors.length, 1);
+  assert.equal((await refusals()).length, 2);
+  down = false;
+  await bad(api);
+  assert.equal((await refusals()).length, 3, "a failed write does not use up the hour: the next refusal is logged");
+});
+
+test("a burst of wrong keys, in one isolate or across many, is still one entry", async () => {
+  const ctx = await setup();
+  const make = (registry = ctx.registry) => createHubApi({ registry, store: ctx.store, apiPath: "/hub-api" });
+  const bad = (api, ns = "acme") => api.handle(new Request(`${API}/site`, { headers: { Authorization: `Bearer tqk_${ns}_${"0".repeat(64)}` } }));
+  const refusals = async (ns) => (await ctx.registry.listAudit({ limit: 1000 })).filter((e) => e.action === "key.refused" && e.target === ns);
+
+  // Every call starts before any has finished: twenty isolates, five calls each.
+  const isolates = Array.from({ length: 20 }, () => make());
+  const responses = await Promise.all(isolates.flatMap((api) => Array.from({ length: 5 }, () => bad(api))));
+  assert.ok(responses.every((r) => r.status === 401));
+  assert.equal((await refusals("acme")).length, 1);
+
+  // The entry is found however much has been logged since, not only among the newest few.
+  for (let n = 0; n < 150; n++) await ctx.registry.appendAudit({ actor: ROOT.id, action: "grant.add", target: "acme", detail: String(n) });
+  await bad(make());
+  assert.equal((await refusals("acme")).length, 1, "150 newer entries do not hide one that is still in its hour");
+
+  // A registry of someone's own, from before appendAuditOnce: read then write, exact within an isolate.
+  const legacy = Object.create(ctx.registry);
+  legacy.appendAuditOnce = undefined;
+  legacy.listAudit = async (options) => {
+    await new Promise((resolve) => setTimeout(resolve, 5)); // a real read takes time, which is the gap a race needs
+    return ctx.registry.listAudit(options);
+  };
+  const old = make(legacy);
+  await Promise.all(Array.from({ length: 20 }, () => bad(old, "forum")));
+  assert.equal((await refusals("forum")).length, 1);
+  for (let n = 0; n < 150; n++) await ctx.registry.appendAudit({ actor: ROOT.id, action: "grant.add", target: "forum", detail: String(n) });
+  await bad(make(legacy), "forum");
+  assert.equal((await refusals("forum")).length, 1, "and it reads the whole log too");
 });
 
 test("the registry keeps a hash of each key, never the key", async () => {

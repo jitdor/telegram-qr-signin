@@ -23,6 +23,9 @@
 //   Requests  recordRequest({ namespace, user }) -> { isNew, attempts } · listRequests(ns, { limit }) · getRequest(ns, id)
 //             · removeRequest(ns, id)
 //   Audit     appendAudit({ actor, action, target, detail }) · listAudit({ limit })
+//             · appendAuditOnce(entry, { within }) -> bool: append unless an entry with the same action
+//             and target was written in the last `within` seconds. The check and the write are one
+//             step, so callers racing each other, in one process or many, write one entry between them.
 //
 // `create*` / `add*` return true if they made a row and false if it already existed (and leave the
 // existing row alone); `update*` / `remove*` return true if there was a row to change.
@@ -326,6 +329,14 @@ export class MemoryHubStore {
   async appendAudit({ actor = null, action, target = "", detail = "" }) {
     this.audit.push({ id: ++this.auditSeq, at: nowSeconds(), actor, action, target, detail });
     if (this.audit.length > this.auditKeep) this.audit.splice(0, this.audit.length - this.auditKeep);
+  }
+
+  async appendAuditOnce({ actor = null, action, target = "", detail = "" }, { within }) {
+    // No await between the look and the write, so nothing can run in between.
+    const since = nowSeconds() - within;
+    if (this.audit.some((entry) => entry.action === action && entry.target === target && entry.at > since)) return false;
+    await this.appendAudit({ actor, action, target, detail });
+    return true;
   }
 
   async listAudit({ limit = 100 } = {}) {

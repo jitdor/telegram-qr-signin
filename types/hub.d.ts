@@ -143,6 +143,12 @@ export interface HubStore {
 
   appendAudit(entry: { actor?: number | null; action: string; target?: string; detail?: string }): Promise<void>;
   listAudit(options?: { limit?: number }): Promise<HubAuditEntry[]>;
+  /**
+   * Appends unless an entry with the same action and target was written in the last `within`
+   * seconds; `true` if it wrote. The check and the write must be one atomic step. Optional for a
+   * store of your own: without it the hub reads then writes, which is exact only within one isolate.
+   */
+  appendAuditOnce?(entry: { actor?: number | null; action: string; target?: string; detail?: string }, options: { within: number }): Promise<boolean>;
 }
 
 export interface HubStoreOptions {

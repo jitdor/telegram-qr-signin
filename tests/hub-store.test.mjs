@@ -287,6 +287,30 @@ for (const [kind, make] of Object.entries(IMPLEMENTATIONS)) {
     assert.equal((await store.listAudit({ limit: 1 })).length, 1);
   });
 
+  t("appendAuditOnce writes one entry per action and target per window, however many race for it", async (make) => {
+    const store = make();
+    const entry = { actor: null, action: "key.refused", target: "acme", detail: "wrong key" };
+    const wrote = await Promise.all(Array.from({ length: 25 }, () => store.appendAuditOnce(entry, { within: 3600 })));
+    assert.equal(wrote.filter(Boolean).length, 1, "exactly one caller is told it wrote");
+    const mine = async () => (await store.listAudit({ limit: 1000 })).filter((e) => e.action === "key.refused");
+    assert.equal((await mine()).length, 1);
+    assert.deepEqual({ actor: (await mine())[0].actor, target: (await mine())[0].target, detail: (await mine())[0].detail }, { actor: null, target: "acme", detail: "wrong key" });
+
+    for (let n = 0; n < 150; n++) await store.appendAudit({ actor: 1, action: "grant.add", target: "acme", detail: String(n) });
+    assert.equal(await store.appendAuditOnce(entry, { within: 3600 }), false, "found behind 150 newer entries");
+
+    assert.equal(await store.appendAuditOnce({ ...entry, target: "forum" }, { within: 3600 }), true, "another target has its own window");
+    assert.equal(await store.appendAuditOnce({ ...entry, action: "other.thing" }, { within: 3600 }), true, "and so has another action");
+    assert.equal(await store.appendAuditOnce(entry, { within: 0 }), true, "an entry outside the window does not count");
+    assert.equal((await mine()).length, 3);
+  });
+
+  t("appendAuditOnce prunes like appendAudit", async (make) => {
+    const store = make({ auditKeep: 3 });
+    for (let n = 1; n <= 5; n++) assert.equal(await store.appendAuditOnce({ action: `act.${n}`, target: "t" }, { within: 3600 }), true);
+    assert.deepEqual((await store.listAudit()).map((e) => e.action), ["act.5", "act.4", "act.3"]);
+  });
+
   t("a site cannot be created without a valid origin, and nothing is created when it is refused", async (make) => {
     const store = make();
     for (const origins of [undefined, null, [], "https://acme.example", [""], ["acme.example"], ["http://acme.example"], ["ftp://acme.example"], ["javascript:alert(1)"], ["https://u:p@acme.example"], ["https://ok.example", "nope"], [null], Array.from({ length: 11 }, (_, n) => `https://s${n}.example`)]) {

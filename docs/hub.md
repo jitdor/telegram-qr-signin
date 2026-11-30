@@ -136,7 +136,9 @@ A key is how a site proves who it is to the hub: `Authorization: Bearer tqk_<sit
 - **A wrong key is noted.** A call with a well-formed key for a real site that does not match is
   written to the audit log as `key.refused`, with the caller's address when the platform reports one:
   it is a site still holding a replaced key, or someone guessing. There is at most one entry per site
-  per hour, because the API answers anyone and the log keeps a fixed number of entries; a missing or
+  per hour, because the API answers anyone and the log keeps a fixed number of entries. The limit is
+  enforced by the registry in one step (`appendAuditOnce`), so a burst of calls, or calls landing on
+  different isolates, still write one entry. A missing or
   malformed key, or one naming a site that does not exist or has no key, is not logged at all.
 
 ## The console

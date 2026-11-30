@@ -32,8 +32,11 @@ export const MAX_LOGIN_TTL_SECONDS = 900;
  * would let a stranger push the real history out of it.
  */
 export const KEY_REFUSAL_AUDIT_SECONDS = 3600;
-/** How far back in the log the "already said so" check looks. */
-const KEY_REFUSAL_LOOKBACK = 100;
+/**
+ * For a bring-your-own registry with no `appendAuditOnce`: how many entries the "already said so"
+ * check reads. It is the stores' default `auditKeep`, so by default it is the whole log.
+ */
+const KEY_REFUSAL_LOOKBACK = 1000;
 
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=UTF-8",
@@ -83,8 +86,9 @@ export function createHubApi({ registry, store, apiPath, onError = defaultOnErro
     return { namespace: parsed.namespace, site };
   }
 
-  // Isolate-local memory of what was logged when: it saves the log read on a burst of bad calls. The
-  // log itself is the real check, since another isolate may have written the entry.
+  // Isolate-local memory of which sites have had their entry this hour. It is claimed BEFORE anything
+  // is awaited, so calls racing each other in this isolate stop here and only the first goes on to
+  // the registry. Across isolates the registry decides, in one step (`appendAuditOnce`).
   const refusalLogged = new Map();
 
   /**
@@ -93,21 +97,25 @@ export function createHubApi({ registry, store, apiPath, onError = defaultOnErro
    * or has no key), because anyone can send those and they say nothing about a site.
    */
   async function noteRefusedKey(namespace, request) {
-    const since = now() - KEY_REFUSAL_AUDIT_SECONDS;
-    if (refusalLogged.get(namespace) > since) return;
+    const at = now();
+    if (refusalLogged.get(namespace) > at - KEY_REFUSAL_AUDIT_SECONDS) return;
+    refusalLogged.set(namespace, at);
     try {
-      const recent = await registry.listAudit({ limit: KEY_REFUSAL_LOOKBACK });
-      const last = recent.find((entry) => entry.action === "key.refused" && entry.target === namespace && entry.at > since);
-      if (last) {
-        refusalLogged.set(namespace, last.at);
-        return;
-      }
-      refusalLogged.set(namespace, now());
       // The caller's address as the platform reports it; only as good as the proxy in front of the hub.
       const ip = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "").split(",")[0].trim();
       const from = /^[0-9A-Fa-f:.]{2,45}$/.test(ip) ? ` from ${ip}` : "";
-      await registry.appendAudit({ actor: null, action: "key.refused", target: namespace, detail: `wrong key${from}; further refusals are not logged for an hour` });
+      const entry = { actor: null, action: "key.refused", target: namespace, detail: `wrong key${from}; further refusals are not logged for an hour` };
+      if (typeof registry.appendAuditOnce === "function") {
+        // Whether or not this call wrote the entry, there is one in the window now.
+        await registry.appendAuditOnce(entry, { within: KEY_REFUSAL_AUDIT_SECONDS });
+        return;
+      }
+      // A registry that predates `appendAuditOnce`: read, then write. Exact within this isolate (the
+      // claim above), best effort across isolates, which is the most two separate calls can be.
+      const recent = await registry.listAudit({ limit: KEY_REFUSAL_LOOKBACK });
+      if (!recent.some((e) => e.action === entry.action && e.target === namespace && e.at > at - KEY_REFUSAL_AUDIT_SECONDS)) await registry.appendAudit(entry);
     } catch (err) {
+      refusalLogged.delete(namespace); // nothing may have been written, so the next refusal tries again
       onError(err); // the refusal stands; a log failure must not turn it into anything else
     }
   }

@@ -426,8 +426,31 @@ export class D1HubStore {
       .prepare(`INSERT INTO ${this.t.audit} (at, actor, action, target, detail) VALUES (?1, ?2, ?3, ?4, ?5)`)
       .bind(nowSeconds(), actor, action, target, detail)
       .run();
-    // Delete everything older than the newest `auditKeep` entries. When there are fewer than that
-    // the subquery is NULL, `id <= NULL` is never true, and nothing is deleted.
+    await this.pruneAudit();
+  }
+
+  async appendAuditOnce({ actor = null, action, target = "", detail = "" }, { within }) {
+    // One statement, so the look and the write cannot be separated: of any number of callers racing
+    // each other, in this isolate or others, the database lets exactly one insert. It looks at every
+    // entry kept, not the newest few, so a busy log cannot hide an entry that is still in its window.
+    const at = nowSeconds();
+    const res = await this.db
+      .prepare(
+        `INSERT INTO ${this.t.audit} (at, actor, action, target, detail)
+         SELECT ?1, ?2, ?3, ?4, ?5
+         WHERE NOT EXISTS (SELECT 1 FROM ${this.t.audit} WHERE action = ?3 AND target = ?4 AND at > ?6)`
+      )
+      .bind(at, actor, action, target, detail, at - within)
+      .run();
+    if (res.meta.changes === 0) return false;
+    await this.pruneAudit();
+    return true;
+  }
+
+  /** Deletes everything older than the newest `auditKeep` entries. */
+  async pruneAudit() {
+    // When there are fewer than that the subquery is NULL, `id <= NULL` is never true, and nothing
+    // is deleted.
     await this.db
       .prepare(`DELETE FROM ${this.t.audit} WHERE id <= (SELECT id FROM ${this.t.audit} ORDER BY id DESC LIMIT 1 OFFSET ?1)`)
       .bind(this.auditKeep)

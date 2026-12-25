@@ -93,14 +93,15 @@ the store is injected rather than in-process.
 
 ## Install
 
-Not on npm — install straight from GitHub. Releases are git tags (`v1.2.0`, `v1.3.0`, `v1.3.1`, …), and npm
+Not on npm — install straight from GitHub. Releases are git tags (`v1.3.0`, `v1.3.1`, `v1.4.0`, …), and npm
 resolves a semver range against them:
 
 ```bash
-npm install github:jitdor/telegram-qr-signin#semver:^1.3.1
+npm install github:jitdor/telegram-qr-signin#semver:^1.4.0
 ```
 
-`^1.3.1` takes any 1.x release from 1.3.1 up and never a breaking 2.0. Pin an exact release with `#v1.3.1`, or
+`^1.4.0` takes any 1.x release from 1.4.0 up and never a 2.0. Read a release's "Read first" before you move to
+it: 1.4.0, for one, needs a webhook secret. Pin an exact release with `#v1.4.0`, or
 track the unreleased tip of `main` with plain `github:jitdor/telegram-qr-signin`. npm records the
 exact commit it fetched in your lockfile, so **commit `package-lock.json`**: installs stay
 reproducible, and you only move when you choose to:

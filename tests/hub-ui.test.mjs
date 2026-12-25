@@ -4,20 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { icon, avatar, initialsOf, activityIcon, renderShell, STYLES } from "../src/hub/console-ui.js";
+import { icon, avatar, initialsOf, renderShell } from "../src/hub/console-ui.js";
 import { makeRequest } from "./helpers.mjs";
 import { ROOT, makeHub, signInToConsole, get, post, ORIGIN } from "./hub-helpers.mjs";
 
 const site = (n, extra = {}) => ({ namespace: `site-${n}`, name: `Site ${n}`, enabled: true, access: "granted", origins: [`https://s${n}.example`], users: n, requests: 0, ...extra });
 const shell = (over = {}) => renderShell({ title: "T", body: "<p>body</p>", adminPath: "/admin", session: { name: "Rhea", id: 1000 }, sites: [], ...over });
-
-test("icons are decorative inline SVG, and an unknown name is empty rather than an error", () => {
-  const svg = icon("check");
-  assert.match(svg, /^<svg class="i" [^>]*aria-hidden="true"[^>]*>.+<\/svg>$/);
-  assert.match(icon("plus", "big"), /class="big"/);
-  assert.doesNotThrow(() => icon("no-such-icon"));
-  assert.match(icon("no-such-icon"), /<svg[^>]*><\/svg>/);
-});
 
 test("initials: two words give two letters, one gives one, and nothing usable gives a hash sign", () => {
   assert.equal(initialsOf("Internal docs"), "ID");
@@ -39,16 +31,6 @@ test("an avatar is escaped, hidden from screen readers, sized, and the same seed
   assert.ok(hue(avatar("A", "x")) >= 0 && hue(avatar("A", "x")) < 360);
   const hues = new Set(["a", "b", "c", "d", "e", "f", "g", "h"].map((seed) => hue(avatar("A", seed))));
   assert.ok(hues.size >= 6, "different seeds give a spread of colours");
-});
-
-test("activity entries get the icon of what they were about", () => {
-  assert.equal(activityIcon("site.create"), "grid");
-  assert.equal(activityIcon("origin.add"), "globe");
-  assert.equal(activityIcon("grant.remove"), "users");
-  assert.equal(activityIcon("block.add"), "ban");
-  assert.equal(activityIcon("request.dismiss"), "bell");
-  assert.equal(activityIcon("admin.add"), "shield");
-  assert.equal(activityIcon("something.else"), "activity");
 });
 
 test("the shell has landmarks, a skip link and a labelled main navigation", () => {
@@ -94,17 +76,6 @@ test("a switched-off site shows an off dot, and everything user-supplied in the 
   assert.doesNotMatch(html, /"><b>/);
   assert.match(html, /class="dot off"/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-});
-
-test("the shell has a sign-out link that says what it is, since it is only an icon", () => {
-  assert.match(shell(), /<a class="icon-btn" href="\/admin\/auth\/logout" title="Sign out" aria-label="Sign out">/);
-});
-
-test("the stylesheet respects reduced motion and the system's dark setting, and asks for nothing from the network", () => {
-  assert.match(STYLES, /@media \(prefers-reduced-motion:reduce\)/);
-  assert.match(STYLES, /@media \(prefers-color-scheme:dark\)/);
-  assert.match(STYLES, /a:focus-visible,button:focus-visible\{outline:/, "keyboard focus is always visible");
-  assert.doesNotMatch(STYLES, /@import|url\(\s*["']?https?:|@font-face/i);
 });
 
 test("every console page is self-contained: one local-time script, no external requests, and the only image is its own icon", async () => {

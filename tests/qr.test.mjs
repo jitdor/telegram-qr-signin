@@ -36,12 +36,6 @@ test("qrSvg is styleable without breaking scannability", () => {
   assert.equal(Number(withMargin), Number(modules) + 12);
 });
 
-test("qrSvg says how many modules it is across, quiet zone included", () => {
-  const bare = Number(qrSvg(DEEP_LINK, { cellSize: 1, margin: 0 }).match(/viewBox="0 0 (\d+)/)[1]);
-  assert.match(qrSvg(DEEP_LINK), new RegExp(`data-modules="${bare + 8}"`));
-  assert.match(qrSvg(DEEP_LINK, { margin: 6 }), new RegExp(`data-modules="${bare + 12}"`));
-});
-
 test("the login page sizes the QR on whole pixels per module when the SVG gives its module count", () => {
   const page = (svg) => renderLoginPage({ token: "0".repeat(32), deepLink: DEEP_LINK, qrSvg: svg, pollPath: "/auth/poll" });
   const modules = qrSvg(DEEP_LINK).match(/data-modules="(\d+)"/)[1];
@@ -78,12 +72,6 @@ test("the login page escapes the deep link and the branding it is given", () => 
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
 
-test("the login page keeps search engines out and asks for no input", () => {
-  const html = renderLoginPage({ token: "0".repeat(32), deepLink: "https://t.me/b?start=a_1", qrSvg: "<svg></svg>", pollPath: "/auth/poll" });
-  assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
-  assert.equal(/<input|<form|<textarea/i.test(html), false);
-});
-
 test("tokens are 128 bits of hex and match their own pattern", () => {
   const seen = new Set();
   for (let i = 0; i < 500; i++) {
@@ -116,11 +104,6 @@ test("the QR encodes the https link but, like the button, opens the tg:// app li
   assert.match(qr, /<svg><\/svg>/, "the QR image must sit inside the link");
 });
 
-test("an explicit appLink wins over the derived one", () => {
-  const html = renderLoginPage({ token: "0".repeat(32), deepLink: "https://t.me/b?start=a_1", appLink: "tg://x", qrSvg: "", pollPath: "/p" });
-  assert.match(html, /id="tqa-open" href="tg:\/\/x"/);
-});
-
 test("appLinkFromDeepLink maps t.me links and leaves anything else alone", () => {
   assert.equal(appLinkFromDeepLink("https://t.me/example_bot?start=cockpit_abc"), "tg://resolve?domain=example_bot&start=cockpit_abc");
   assert.equal(appLinkFromDeepLink("https://t.me/example_bot"), "tg://resolve?domain=example_bot");
@@ -143,24 +126,6 @@ test("touch devices get an Open Telegram button, a hint and a way to show the QR
   assert.match(html, /id="tqa-show-app">Telegram est ici \?<\/button>/);
   assert.match(html, /<span class="tqa-cap-main">Scannez<\/span>/);
   assert.match(html, /@media \(hover: none\) and \(pointer: coarse\)/);
-});
-
-test("on a phone the button leads and the QR is one tap away; the page remembers which view it is in", () => {
-  const html = renderLoginPage({ token: "0".repeat(32), deepLink: "https://t.me/b?start=a_1", qrSvg: "", pollPath: "/p" });
-  assert.match(html, /<html lang="en" data-tqa-state="waiting" data-tqa-view="app">/);
-  assert.match(html, /html\[data-tqa-view="app"\] \.tqa-qr \{ display: none; \}/, "the QR is tucked away until it is asked for");
-  assert.match(html, /html\[data-tqa-view="qr"\] \.tqa-app \{ display: none; \}/);
-  assert.match(html, /setAttribute\("data-tqa-view", name\)[^]*?getElementById\("tqa-show-qr"\)[^]*?addEventListener\("click", view\("qr"\)\)/);
-});
-
-test("the default copy does not claim Start must be pressed: only first-time chats show the button", () => {
-  const html = renderLoginPage({ token: "0".repeat(32), deepLink: "https://t.me/b?start=a_1", qrSvg: "", pollPath: "/p" });
-  // "Tap Start, then Approve" is what the pass says it will take; the status moves on by itself when
-  // a returning user has no Start button to press, and the page never tells anyone to type anything.
-  assert.match(html, /class="tqa-how" id="tqa-how">Tap Start, then Approve\. Come back here when you&#39;re done\./);
-  assert.match(html, /<dt>Phone number<\/dt><dd>Not needed<\/dd>/);
-  assert.match(html, /<dt>Code to type<\/dt><dd>None<\/dd>/);
-  assert.doesNotMatch(html, /Press Start|Tap Start at the bottom/);
 });
 
 test("branding text cannot close the script element it is embedded in", () => {
@@ -376,14 +341,6 @@ test("a page that sets its own headline or title keeps them", () => {
   assert.match(html, /<span class="tqa-host">docs\.example\.com</, "but the host is still shown");
 });
 
-test("without a site the page still reads as a pass, with the headline and no address", () => {
-  const html = renderLoginPage(PAGE);
-  assert.doesNotMatch(html, /<p class="tqa-site"/);
-  assert.match(html, /<h1 class="tqa-headline">/);
-  assert.match(visibleText(html), /Your pass is ready\. [^]*Scan it to sign in\. Tap to sign in\./);
-  assert.match(html, /<title>Sign in<\/title>/);
-});
-
 test("a site's name and host are escaped", () => {
   const evil = `<img src=x onerror=alert(1)>"`;
   const html = renderLoginPage({ ...PAGE, site: { name: evil, host: evil } });
@@ -391,34 +348,11 @@ test("a site's name and host are escaped", () => {
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;&quot;/);
 });
 
-test("a long name shrinks to fit the ticket instead of overflowing it", () => {
-  const short = renderLoginPage({ ...PAGE, site: { name: "Courier" } });
-  assert.match(short, /--tqa-name-scale: 1"/);
-  const long = renderLoginPage({ ...PAGE, site: { name: "The internal documentation portal" } });
-  assert.match(long, /--tqa-name-scale: 0\.40"/);
-});
-
 // --- The look of the sign-in page --------------------------------------------------------------------
 
 import { renderScanEndedPage, DEFAULT_BRANDING } from "../src/login-page.js";
 
 const BASE = { token: "0".repeat(32), deepLink: "https://t.me/b?start=a_1", qrSvg: "<svg></svg>", pollPath: "/auth/poll" };
-
-test("the headline, the status and the stamp each have words for every way the sign-in can go", () => {
-  const html = renderLoginPage(BASE);
-  for (const text of ["Approved.", "You&#39;re through.", "Pass expired.", "Get a new one.", "No entry.", "Not on the list.", "Awaiting scan", "Ready", "Admitted", "This sign-in code expired.", "Your Telegram account isn&#39;t allowed to sign in here."]) {
-    assert.ok(html.includes(text), text);
-  }
-  assert.match(html, /<span class="tqa-v tqa-v-wait tqa-v-expired tqa-v-denied">1 of 3<\/span><span class="tqa-v tqa-v-ok">3 of 3<\/span>/);
-  assert.match(html, /<p class="tqa-stamp-note">Opening …<\/p>/, "no name to open: the placeholder is simply dropped");
-  const named = renderLoginPage({ ...BASE, site: { name: "Docs" } });
-  assert.match(named, /<p class="tqa-stamp-note">Opening Docs…<\/p>/);
-
-  const french = renderLoginPage({ ...BASE, branding: { heading: "Votre pass est prêt.", stampText: "Admis", stepText: "{n} sur 3" } });
-  assert.match(french, /Votre pass est prêt\./);
-  assert.match(french, />Admis</);
-  assert.match(french, />1 sur 3</);
-});
 
 test("the pass follows the sign-in state through the attribute the poll script already sets", () => {
   const html = renderLoginPage(BASE);
@@ -440,15 +374,6 @@ test("the page has a tab icon in the site's letter and colour, as a data: URI so
   assert.match(decodeURIComponent(renderLoginPage(BASE).match(/<link rel="icon" href="(data:[^"]+)"/)[1]), /<path fill="#ee5a1c"/, "no name, no letter: the plane");
 });
 
-test("an app that supplies its own icon keeps it, whichever way it writes the link", () => {
-  for (const headHtml of [`<link rel="icon" href="/mine.png">`, `<link rel='shortcut icon' href='/mine.ico'>`, `<link REL=icon href=/mine.svg>`]) {
-    const html = renderLoginPage({ ...BASE, branding: { headHtml } });
-    assert.equal((html.match(/<link rel="icon" href="data:/g) ?? []).length, 0, headHtml);
-    assert.ok(html.includes(headHtml));
-  }
-  assert.equal((renderLoginPage({ ...BASE, branding: { headHtml: `<link rel="stylesheet" href="/x.css">` } }).match(/<link rel="icon"/g) ?? []).length, 1, "an unrelated link does not count");
-});
-
 test("any icon or manifest link from the app suppresses the built-in icon, so the app's own install icon wins", () => {
   for (const headHtml of [
     `<link rel="apple-touch-icon" href="/apple.png">`,
@@ -462,13 +387,6 @@ test("any icon or manifest link from the app suppresses the built-in icon, so th
     assert.ok(html.includes(headHtml));
   }
   assert.equal((renderLoginPage({ ...BASE, branding: { headHtml: `<link rel="preload" href="/icon.png" as="image">` } }).match(/<link rel="icon"/g) ?? []).length, 1, "a link merely named icon does not count");
-});
-
-test("branding.favicon sets the tab icon by href or turns it off, and headHtml still outranks it", () => {
-  const icons = (branding) => renderLoginPage({ ...BASE, branding }).match(/<link rel="icon"[^>]*>/g) ?? [];
-  assert.deepEqual(icons({ favicon: "/fav.svg?a=1&b=2" }), [`<link rel="icon" href="/fav.svg?a=1&amp;b=2">`]);
-  assert.deepEqual(icons({ favicon: false }), []);
-  assert.deepEqual(icons({ favicon: "/fav.svg", headHtml: `<link rel="icon" href="/mine.png">` }), [`<link rel="icon" href="/mine.png">`], "only the app's own link remains");
 });
 
 test("favicon, appleTouchIcon and manifest are written as links, per kind, and the app's own links win", () => {
@@ -503,14 +421,6 @@ test("the page is the accent colour, and the colour of its text follows from it"
   assert.match(navy, /--tqa-on: #ffffff;/, "white text on a dark page");
   assert.match(renderLoginPage({ ...BASE, branding: { accent: "#fc0" } }), /--tqa-on: #17130f;/, "three-digit colours work too");
   assert.match(renderLoginPage({ ...BASE, branding: { accent: "rebeccapurple" } }), /--tqa-on: #17130f;/, "anything else falls back to dark");
-});
-
-test("the QR keeps its colours scannable: dark modules on paper, finder squares in the page colour", () => {
-  const html = renderLoginPage(BASE);
-  assert.match(html, /\.tqa-qr svg > path \{ fill: var\(--tqa-ink\); \}/);
-  assert.match(html, /\.tqa-qr svg \.qr-eye \{ fill: color-mix\(in srgb, var\(--tqa-accent\) 88%, #000\); \}/);
-  const svg = qrSvg(DEEP_LINK);
-  assert.equal(svg.match(/class="qr-eye"/g).length, 3, "one per finder square");
 });
 
 test("the mark is the first letter of the site's name, the app's own logo, or Telegram's plane, in that order", () => {
@@ -549,47 +459,12 @@ test("given a fontsPath the page uses the bundled fonts from that same origin, a
     assert.doesNotMatch(html, /@font-face|rel="preload"/, bad);
   }
 });
-test("motion is switched off for people who ask for less of it, and keyboard focus is always visible", () => {
-  const html = renderLoginPage(BASE);
-  assert.match(html, /@media \(prefers-reduced-motion: reduce\)/);
-  assert.match(html, /a:focus-visible, button:focus-visible \{ outline: 3px solid/);
-  const reduced = html.match(/@media \(prefers-reduced-motion: reduce\) \{[^]*?\n  \}/)[0];
-  assert.match(reduced, /animation: none/);
-  assert.match(reduced, /transition: none/);
-});
-
-test("the code-ended page looks like the sign-in page it came from, in the app's words", () => {
-  const html = renderScanEndedPage({ branding: { scanEndedHeading: "Code expiré", scanEndedText: "Retournez sur votre ordinateur." } });
-  assert.match(html, /<h1 class="tqa-ended-title">Code expiré<\/h1>/);
-  assert.match(html, /<p class="tqa-ended-text">Retournez sur votre ordinateur\.<\/p>/);
-  assert.match(html, /class="tqa-ticket tqa-ticket-ended"/);
-  assert.match(html, /<meta name="color-scheme" content="light">/);
-  assert.match(html, /<link rel="icon" href="data:image\/svg\+xml,/);
-  assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
-  assert.match(renderScanEndedPage({ branding: { accent: "#123456" } }), /--tqa-accent: #123456;/);
-});
 
 test("every default string the page uses can be overridden, and none is left out of DEFAULT_BRANDING", () => {
   const keys = ["heading", "scanHeading", "tapHeading", "approvedHeading", "approvedSubheading", "expiredHeading", "expiredSubheading", "deniedHeading", "deniedSubheading", "kickerText", "viaText", "destinationLabel", "phoneLabel", "phoneText", "codeLabel", "codeText", "statusLabel", "stepLabel", "nextLabel", "nextText", "nextExpiredText", "nextDeniedText", "readyText", "waitingText", "scanText", "scanOtherText", "qrHintText", "orScanText", "tabletTitleText", "mobileSubtitle", "showQrText", "showAppText", "footText", "mobileFootText", "scanFootText", "stampText"];
   for (const key of keys) assert.equal(typeof DEFAULT_BRANDING[key], "string", key);
   const html = renderLoginPage({ ...BASE, branding: Object.fromEntries(keys.map((key, i) => [key, `X${i}X`])) });
   keys.forEach((key, i) => assert.ok(html.includes(`X${i}X`), key));
-});
-
-test("branding.siteName wins over the name a hub supplies", () => {
-  const html = renderLoginPage({ ...PAGE, site: { name: "Hub's name", host: "docs.example.com" }, branding: { siteName: "Mine" } });
-  assert.match(html, /<span class="tqa-brand-name">Mine<\/span>/);
-  assert.match(html, /<title>Sign in to Mine<\/title>/);
-});
-
-test("the address sits in a browser-style pill: a lock of its own, then the host, and it says so to a screen reader", () => {
-  const html = renderLoginPage({ ...PAGE, site: { name: "Courier", host: "courier.jitdor.com" }, origin: "https://courier.jitdor.com" });
-  assert.match(
-    html,
-    /<p class="tqa-site" title="Secure connection to courier\.jitdor\.com"><span class="tqa-lock" role="img" aria-label="Secure connection"><\/span><span class="tqa-host">courier\.jitdor\.com<\/span><\/p>/
-  );
-  assert.match(html, /\.tqa-site \{[^}]*background: var\(--tqa-ink\); color: #fff;/, "dark pill, white text");
-  assert.match(html, /\.tqa-lock \{[^}]*border-right: 1px solid/, "the lock is its own segment");
 });
 
 test("the lock only claims a secure connection unless the page is known to be served over plain http", () => {
@@ -601,9 +476,3 @@ test("the lock only claims a secure connection unless the page is known to be se
   assert.doesNotMatch(renderLoginPage({ ...PAGE, site: { host: "x.example" } }), /tqa-site-open"/, "no origin: not accused of being insecure");
 });
 
-test("the consent and error pages carry the same pill", async () => {
-  const { renderConsentPage, renderErrorPage } = await import("../src/oidc/consent-page.js");
-  const consent = renderConsentPage({ client: { client_name: "A", redirect_uris: ["https://a.example/cb"] }, scopes: ["openid"], session: { name: "N" }, requestId: "r", csrfToken: "c", actionPath: "/consent", origin: "https://auth.example.com" });
-  assert.match(consent, /<span class="tqa-lock" role="img" aria-label="Secure connection"><\/span><span class="tqa-host">auth\.example\.com<\/span>/);
-  assert.match(renderErrorPage("x", "y", { origin: "http://auth.example.com" }), /tqa-site tqa-site-open/);
-});

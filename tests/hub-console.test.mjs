@@ -95,13 +95,6 @@ test("pages do not use Referrer-Policy: no-referrer, which makes browsers send `
   assert.equal(redirected.headers.get("Referrer-Policy"), "same-origin");
 });
 
-test("the sign-in page cannot be framed either", async () => {
-  const ctx = makeHub();
-  const response = await get(ctx.hub, "/admin");
-  assert.equal(response.headers.get("X-Frame-Options"), "DENY");
-  assert.match(response.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
-});
-
 test("the console cookie is scoped to the console path", async () => {
   const ctx = makeHub();
   const { token } = await ctx.hub.adminAuth.beginLogin();

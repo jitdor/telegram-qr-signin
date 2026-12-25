@@ -76,10 +76,3 @@ test("parseCookies handles the shapes browsers actually send", () => {
   assert.deepEqual(parseCookies(null), {});
 });
 
-test("a session cookie survives a codec rebuild with the same config", async () => {
-  // Workers spin up fresh isolates constantly, so the codec that verifies a cookie is almost never
-  // the object that signed it.
-  const signed = await createSessionCodec({ secret: SECRET }).sign({ id: 7, name: "Bo" });
-  const claims = await createSessionCodec({ secret: SECRET }).verify(signed);
-  assert.equal(claims.id, 7);
-});

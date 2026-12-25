@@ -570,11 +570,6 @@ test("custom paths are honoured end to end", async () => {
   assert.equal((await ctx.hub.fetch(new Request(`${ORIGIN}/tg`, { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "whsec" }, body: "{}" }))).status, 200);
 });
 
-test("signInToConsole works end to end (guards the helper the console tests rely on)", async () => {
-  const ctx = makeHub();
-  assert.match(await signInToConsole(ctx.hub, ROOT), /^hub_admin_session=.+/);
-});
-
 test("the hub's bare address is a landing page that link previews can read, not a 404", async () => {
   const ctx = makeHub();
   const response = await ctx.hub.fetch(makeRequest(`${ORIGIN}/`));

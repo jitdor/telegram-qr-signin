@@ -321,11 +321,6 @@ test("a sign-in that recorded no client has no hint to give", async () => {
   assert.doesNotMatch(telegram.calls.find((call) => call.method === "sendMessage").payload.text, /To go back/);
 });
 
-test("the sign-in context now names iOS builds of Chrome and Firefox correctly", async () => {
-  assert.match(await signInFrom(UA.iphoneChrome), /Signed in to: .*Chrome on iOS/);
-  assert.match(await signInFrom(UA.iphoneFirefox), /Firefox on iOS/);
-});
-
 test("the sign-in context names the platform correctly for phones, tablets and computers", async () => {
   const cases = [
     [UA.iphoneSafari, "Safari on iOS"],

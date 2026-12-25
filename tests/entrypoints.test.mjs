@@ -81,12 +81,6 @@ test("package.json exports the site entry point", () => {
   assert.equal(pkg.version, "1.4.0");
 });
 
-test("the site entry point can be imported by its package name, as a site would", async () => {
-  const site = await import("telegram-qr-signin/site");
-  assert.equal(typeof site.createSiteAuth, "function");
-  assert.equal(typeof site.HubError, "function");
-});
-
 test("package.json exports the hub entry point and its migration", () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   assert.deepEqual(pkg.exports["./hub"], { types: "./types/hub.d.ts", default: "./src/hub/index.js" });

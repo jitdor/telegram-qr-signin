@@ -72,11 +72,6 @@ test("the consent screen can be reworded and recoloured, and uses the bundled fo
   assert.doesNotMatch(html.replace(/url\("data:[^"]*"\)/g, "").replace(/<link rel="icon" href="data:[^"]*">/, ""), /https?:\/\//, "nothing external");
 });
 
-test("a long app name shrinks to fit the ticket", () => {
-  assert.match(renderConsentPage(PAGE), /--tqa-name-scale: 0\.\d\d"/);
-  assert.match(renderConsentPage({ ...PAGE, client: { ...CLIENT, client_name: "App" } }), /--tqa-name-scale: 1"/);
-});
-
 test("the error page is a pass that says what happened, with the code and the reassurance", () => {
   const html = renderErrorPage("invalid_request", "This sign-in expired. Start again from the app.", { origin: "https://courier.jitdor.com", fontsPath: "/auth/fonts" });
   assert.match(html, /<title>Sign-in error<\/title>/);

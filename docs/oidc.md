@@ -96,7 +96,8 @@ new StaticClientRegistry([
 `redirect_uris` is an **exact-match allowlist**. No prefixes, no wildcards, no trailing-slash
 tolerance — every "OAuth open redirect" incident is a provider that was lenient here. The one
 exception is the port of a loopback URI, which RFC 8252 requires be ignored because native apps
-bind whatever port the OS gives them.
+bind whatever port the OS gives them. An app's own scheme (`com.example.app:/cb`) is fine; schemes a
+browser runs or opens itself (`javascript:`, `data:`, `file:` and the like) are refused at registration.
 
 Use `StoreClientRegistry` instead once editing a config gets old; it validates the same way.
 
@@ -165,6 +166,23 @@ one concurrently** — hold a single in-flight refresh per token and have other 
 retry a failed refresh only after the first attempt has definitely finished. HTTP libraries with
 aggressive automatic retry or request hedging are the usual way to trip this by accident.
 
+### What limits a refresh token
+
+- **Time.** Each refresh renews the token for `refreshTokenTtlSeconds` (30 days), but never past
+  `refreshTokenMaxAgeSeconds` (90 days) after the sign-in. Then the user signs in again. `Infinity`
+  removes the limit. Tokens issued before this limit existed start counting at their next refresh.
+- **Scope.** A refresh may ask for fewer scopes, which narrows that access token only. Asking for one
+  that was not granted is `invalid_scope`, and does not spend the refresh token.
+- **What is stored.** The store holds a SHA-256 of the token, so a copy of the database holds nothing
+  that can be presented. Tokens stored before that still work, and are replaced by hashed ones as they
+  are refreshed. (Going back to an older version of this package means those users sign in again.)
+
+### A code used twice
+
+Codes work once. If one comes back within about a day, someone has a copy, and it may have been the
+thief who used it first. So the refresh tokens the first use led to are revoked, and `onEvent` gets
+`token.code_reuse`. Access tokens already issued last until they expire.
+
 ### Access tokens carry profile claims
 
 `/userinfo` re-serves claims from the access token rather than reading storage. That keeps the
@@ -182,7 +200,17 @@ in flight.
 The code enforces the protocol. These are yours:
 
 - **Rate limiting.** `/authorize` and `/token` are unauthenticated by definition. Pass a
-  `rateLimit(key, ctx)` function; wire it to Cloudflare's rate-limiting binding or equivalent.
+  `rateLimit(key, ctx)` function; wire it to Cloudflare's rate-limiting binding or equivalent. The keys:
+
+  | Key | When |
+  | --- | --- |
+  | `authorize:<client_id>` | `/authorize` |
+  | `client_auth:<client_id>` | `/token` and `/revoke`, before the client's secret is checked, so guessing is limited too |
+  | `token:<client_id>` | `/token`, once the client has authenticated |
+
+  On Cloudflare `client_auth` keys end in `:<caller's address>`, so a stranger's guesses do not use up
+  the real client's allowance. Anywhere else the address cannot be trusted and is left out: add your
+  own from `ctx.request` if your proxy sets one.
 - **A transactional store.** `KvOidcStore` is best-effort, not race-free: it cannot do compare-and-swap, so `consumeCode` and
   `rotateRefreshToken` are read-then-write, and its family index is a read-modify-write: two
   simultaneous redemptions of one stolen code — or two simultaneous refreshes with one stolen

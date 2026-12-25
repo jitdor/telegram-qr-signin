@@ -115,12 +115,19 @@ export function validateClient(client) {
   };
 }
 
+// Schemes a browser handles itself. A code sent to one goes to a script or a file, not to an app.
+const BROWSER_SCHEMES = new Set(["javascript:", "data:", "vbscript:", "file:", "filesystem:", "blob:", "about:", "view-source:"]);
+
 function assertUsableRedirectUri(clientId, uri) {
   let parsed;
   try {
     parsed = new URL(uri);
   } catch {
     throw new Error(`client ${clientId}: redirect_uri ${JSON.stringify(uri)} is not an absolute URI`);
+  }
+
+  if (BROWSER_SCHEMES.has(parsed.protocol)) {
+    throw new Error(`client ${clientId}: redirect_uri ${JSON.stringify(uri)} must be https, a loopback http address or an app's own scheme`);
   }
 
   // A fragment is never sent to the server and the spec forbids one here outright.

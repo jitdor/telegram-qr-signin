@@ -78,7 +78,8 @@ export type RefreshRotation =
 
 /**
  * `consumeCode` and `rotateRefreshToken` must be atomic against themselves. Memory, D1 and DO
- * stores are; KvOidcStore is best-effort only.
+ * stores are; KvOidcStore is best-effort only. The provider passes a hash of the refresh token as
+ * `token`, and keeps a marker for each code among the requests, under `code:<hash>`, for about a day.
  */
 export interface OidcStore {
   saveRequest(id: string, request: Record<string, any>, ttlSeconds?: number): Promise<void>;
@@ -139,6 +140,11 @@ export interface OidcProviderConfig {
   basePath?: string;
   /** The same `Branding` the sign-in page takes: the consent screen and error page are restyled by it too. */
   branding?: Record<string, string>;
+  /**
+   * False to reject. Keys: `authorize:<client_id>`; `client_auth:<client_id>` before a client's secret is
+   * checked on /token and /revoke, with `:<caller's address>` after it on Cloudflare; and
+   * `token:<client_id>` once the client is authenticated.
+   */
   rateLimit?: (key: string, ctx: { request: Request }) => Promise<boolean> | boolean;
   onEvent?: (event: OidcEvent) => void;
   /** CORS for discovery, JWKS, token, userinfo and revoke. true = any origin (default), a list = only those, false = none. */
@@ -147,6 +153,8 @@ export interface OidcProviderConfig {
   accessTokenTtlSeconds?: number;
   idTokenTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
+  /** How long after a sign-in its refresh tokens can go on being renewed. Default 90 days; Infinity for no limit. */
+  refreshTokenMaxAgeSeconds?: number;
   codeTtlSeconds?: number;
   requestTtlSeconds?: number;
   requirePkce?: boolean;

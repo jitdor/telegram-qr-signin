@@ -3,9 +3,11 @@
 // The base package needs one ten-minute nonce record. A provider needs rather more, and unlike the
 // login store, some of it is genuinely durable:
 //
-//   authorization requests  minutes   survives the QR sign-in detour, then discarded
+//   authorization requests  minutes   survives the QR sign-in detour, then discarded. A code's marker
+//                                     is kept here for a day too, so its reuse can be recognised
 //   authorization codes     ~60s      single-use, and reuse must be *detectable*
-//   refresh tokens          months    rotated, and revocable — the only real revocation lever
+//   refresh tokens          months    rotated, and revocable — the only real revocation lever. The
+//                                     provider passes a hash as `token`, never the token itself
 //   consent grants          forever   "this user allowed this client these scopes"
 //
 // Codes and refresh tokens carry a hard single-use requirement, so `consumeCode` and
@@ -35,6 +37,7 @@ export class MemoryOidcStore {
   // ---- authorization requests (paused while the user scans a QR) ----
 
   async saveRequest(id, request, ttlSeconds = 15 * MINUTE) {
+    dropExpired(this.requests);
     this.requests.set(id, { ...request, expiresAt: nowSeconds() + ttlSeconds });
   }
 
@@ -55,6 +58,7 @@ export class MemoryOidcStore {
   // ---- authorization codes ----
 
   async saveCode(code, payload, ttlSeconds = MINUTE) {
+    dropExpired(this.codes);
     this.codes.set(code, { ...payload, expiresAt: nowSeconds() + ttlSeconds });
   }
 
@@ -269,6 +273,12 @@ export class KvOidcStore {
     for (const familyId of families) await this.revokeFamily(familyId);
     await this.kv.delete(grantKey);
   }
+}
+
+/** Most requests and codes are abandoned or spent, so nothing else would ever remove them. */
+function dropExpired(map) {
+  const now = nowSeconds();
+  for (const [key, value] of map) if (value.expiresAt <= now) map.delete(key);
 }
 
 function consentKey(userId, clientId) {

@@ -170,3 +170,6 @@ export function makeFakeDONamespace(defineStorage) {
     },
   };
 }
+
+/** The half of a sign-in's `token` that is in the QR and in /start; the rest only the browser holds. */
+export const scanOf = (token) => token.split(".")[0];

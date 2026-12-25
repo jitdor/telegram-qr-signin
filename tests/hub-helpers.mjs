@@ -4,7 +4,7 @@ import { MemoryHubStore } from "../src/hub/store.js";
 import { MemoryLoginStore } from "../src/stores/memory.js";
 import { createHash } from "node:crypto";
 import { generateSiteKey } from "../src/hub/validate.js";
-import { makeFakeTelegram, makeRequest, cookieFrom } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, cookieFrom, scanOf } from "./helpers.mjs";
 
 export const ROOT = { id: 1000, first_name: "Rhea", username: "rhea" };
 export const ADMIN2 = { id: 2000, first_name: "Ada", last_name: "Min" };
@@ -85,7 +85,7 @@ export function lastReply(telegram) {
 /** Signs a super admin into the console the way a person would: mint, scan, poll. Returns the Cookie header. */
 export async function signInToConsole(hub, user) {
   const { token } = await hub.adminAuth.beginLogin();
-  await hub.handleUpdate(startUpdate(`/start hub-admin_${token}`, user));
+  await hub.handleUpdate(startUpdate(`/start hub-admin_${scanOf(token)}`, user));
   const polled = await hub.fetch(makeRequest(`${ORIGIN}/admin/auth/poll?token=${token}`));
   const body = await polled.json();
   if (body.status !== "confirmed") throw new Error(`console sign-in failed: ${JSON.stringify(body)}`);

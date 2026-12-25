@@ -12,7 +12,7 @@ import { StaticClientRegistry } from "../src/oidc/clients.js";
 import { MemoryOidcStore } from "../src/oidc/store.js";
 import { createPkcePair } from "../src/oidc/pkce.js";
 import { verifyJwt } from "../src/oidc/jwt.js";
-import { makeFakeTelegram, makeRequest, cookieFrom, ALICE, MALLORY } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, cookieFrom, ALICE, MALLORY, scanOf } from "./helpers.mjs";
 
 const ISSUER = "https://auth.example.com";
 const REDIRECT = "https://app-a.example.com/callback";
@@ -63,7 +63,7 @@ async function setup({ clients = [PUBLIC_CLIENT, CONFIDENTIAL_CLIENT], members =
 /** Signs a user in through the QR flow and returns the provider session cookie. */
 async function signIn(auth, user = ALICE) {
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start idp_${token}`, from: user });
+  await auth.handleStart({ text: `/start idp_${scanOf(token)}`, from: user });
   const response = await auth.poll(makeRequest(`${ISSUER}/auth/poll?token=${token}`));
   return `${auth.cookieName}=${cookieFrom(response, auth.cookieName)}`;
 }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { makeRequest } from "./helpers.mjs";
+import { makeRequest, scanOf } from "./helpers.mjs";
 import {
   ROOT,
   ADMIN2,
@@ -105,7 +105,7 @@ test("the sign-in page cannot be framed either", async () => {
 test("the console cookie is scoped to the console path", async () => {
   const ctx = makeHub();
   const { token } = await ctx.hub.adminAuth.beginLogin();
-  await ctx.hub.handleUpdate({ message: { message_id: 1, chat: { id: 1 }, from: ROOT, text: `/start hub-admin_${token}` } });
+  await ctx.hub.handleUpdate({ message: { message_id: 1, chat: { id: 1 }, from: ROOT, text: `/start hub-admin_${scanOf(token)}` } });
   const polled = await ctx.hub.fetch(makeRequest(`${ORIGIN}/admin/auth/poll?token=${token}`));
   const header = polled.headers.get("Set-Cookie");
   assert.match(header, /^hub_admin_session=/);
@@ -929,8 +929,8 @@ test("end to end: a site added in the console works from its URL and from nowher
   const docs = makeSite(ctx, "docs");
 
   const real = await login(docs);
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start docs_${real.token}`, ALICE)));
-  assert.equal((await ctx.store.get(real.token, "docs")).status, "confirmed");
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start docs_${scanOf(real.token)}`, ALICE)));
+  assert.equal((await ctx.store.get(scanOf(real.token), "docs")).status, "confirmed");
 
   // From any other address the hub will not even start a sign-in.
   await assert.rejects(login(docs, "https://not-docs.example"), (err) => err.code === "origin_not_allowed");

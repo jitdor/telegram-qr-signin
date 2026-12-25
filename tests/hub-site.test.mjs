@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import { createSiteAuth } from "../src/hub/site.js";
 import { D1HubStore } from "../src/hub/d1-store.js";
-import { makeRequest, cookieFrom, makeFakeD1 } from "./helpers.mjs";
+import { makeRequest, cookieFrom, makeFakeD1, scanOf } from "./helpers.mjs";
 import { ROOT, ALICE, BOB, MALLORY, ORIGIN, makeHub, makeSite, plantLogin, startUpdate, webhookRequest, lastReply, post, get, signInToConsole, redirectTarget } from "./hub-helpers.mjs";
 
 const ACME = "https://acme.example";
@@ -77,10 +77,10 @@ test("one site's key reaches nothing of another's: not its sign-ins, not its peo
   const { token } = await ctx.acme.beginLogin({ request: makeRequest(`${ACME}/auth/login`) });
 
   // The forum's key asks for acme's token: it is looked up under the FORUM, so there is nothing there.
-  assert.equal(await ctx.forum.store.get(token), null);
-  assert.equal(await ctx.forum.store.consume(token), null);
-  await ctx.forum.store.remove(token); // a no-op on someone else's record
-  assert.equal((await ctx.store.get(token, "acme")).status, "pending", "acme's sign-in is untouched");
+  assert.equal(await ctx.forum.store.get(scanOf(token)), null);
+  assert.equal(await ctx.forum.store.consume(scanOf(token)), null);
+  await ctx.forum.store.remove(scanOf(token)); // a no-op on someone else's record
+  assert.equal((await ctx.store.get(scanOf(token), "acme")).status, "pending", "acme's sign-in is untouched");
 
   // And its check is about the forum: Alice holds a grant on acme, not on the open forum's list.
   assert.equal(await ctx.forum.authorize({ id: ALICE.id }, { stage: "session", request: makeRequest(`${FORUM}/`) }), true, "open to anyone");
@@ -103,7 +103,7 @@ test("hub down: the login page, the poll and the guard each say 'try again', and
   assert.equal(page.headers.get("Retry-After"), "5");
   assert.match(await page.text(), /temporarily unavailable/i);
 
-  const poll = await down.poll(makeRequest(`${ACME}/auth/poll?token=${"a".repeat(32)}`));
+  const poll = await down.poll(makeRequest(`${ACME}/auth/poll?token=${(await ctx.acme.beginLogin({ request: makeRequest(`${ACME}/auth/login`) })).token}`));
   assert.equal(poll.status, 503);
   assert.deepEqual(await poll.json(), { status: "unavailable", reason: "hub_unavailable" }, "a status the page keeps polling through");
 
@@ -317,10 +317,10 @@ test("the QR can point at the site's own domain: scanning it redirects to Telegr
   const ctx = await setup();
   const site = makeSite(ctx, "acme", { qrOrigin: ACME, hub: { fetch: (url, init) => ctx.hub.fetch(new Request(url, init)) } });
   const { token, qrLink } = await site.beginLogin({ request: makeRequest(`${ACME}/auth/login`) });
-  assert.equal(qrLink, `${ACME}/auth/q/${token}`);
-  const scan = await site.handle(makeRequest(`${ACME}/auth/q/${token}`));
+  assert.equal(qrLink, `${ACME}/auth/q/${scanOf(token)}`);
+  const scan = await site.handle(makeRequest(`${ACME}/auth/q/${scanOf(token)}`));
   assert.equal(scan.status, 302);
-  assert.equal(scan.headers.get("Location"), `https://t.me/hub_bot?start=acme_${token}`);
+  assert.equal(scan.headers.get("Location"), `https://t.me/hub_bot?start=acme_${scanOf(token)}`);
 });
 
 test("D1HubStore: one site's damaged origins do not stop every other site being found", async () => {

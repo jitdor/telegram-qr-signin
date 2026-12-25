@@ -17,6 +17,7 @@
 // It is plain HTTPS with JSON, so a site can be anywhere: another cloud, a VPS, a laptop.
 
 import { timingSafeEqualHex, tokenPattern } from "../crypto.js";
+import { clientIp, ipOrNull } from "../client-ip.js";
 import { hubGate } from "./gates.js";
 import { cleanLabel, hashSiteKey, normalizeOrigin, parseSiteKey, parseTelegramId } from "./validate.js";
 
@@ -102,8 +103,8 @@ export function createHubApi({ registry, store, apiPath, onError = defaultOnErro
     refusalLogged.set(namespace, at);
     try {
       // The caller's address as the platform reports it; only as good as the proxy in front of the hub.
-      const ip = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "").split(",")[0].trim();
-      const from = /^[0-9A-Fa-f:.]{2,45}$/.test(ip) ? ` from ${ip}` : "";
+      const ip = clientIp(request);
+      const from = ip ? ` from ${ip}` : "";
       const entry = { actor: null, action: "key.refused", target: namespace, detail: `wrong key${from}; further refusals are not logged for an hour` };
       if (typeof registry.appendAuditOnce === "function") {
         // Whether or not this call wrote the entry, there is one in the window now.
@@ -157,7 +158,7 @@ export function createHubApi({ registry, store, apiPath, onError = defaultOnErro
     if (expiresAt <= now()) return json({ error: "bad_request" }, 400);
 
     const text = (value) => (typeof value === "string" ? value.slice(0, 300) : null);
-    const client = { ip: text(body.client.ip), userAgent: text(body.client.userAgent), origin, at: text(body.client.at) };
+    const client = { ip: ipOrNull(body.client.ip), userAgent: text(body.client.userAgent), origin, at: text(body.client.at) };
     await store.create({ token: body.token, namespace, expiresAt, client });
     return json({ ok: true, expiresAt }, 201);
   }

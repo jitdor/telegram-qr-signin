@@ -18,7 +18,7 @@
 
 import { createTelegramQrAuth } from "../provider.js";
 import { DEFAULT_BRANDING, escapeHtml, previewTags, renderEndedPage } from "../login-page.js";
-import { createStartHandler, createUpdateEndpoint } from "../bot.js";
+import { assertWebhookSecret, createStartHandler, createUpdateEndpoint, isPrivateChat } from "../bot.js";
 import { TelegramClient } from "../telegram.js";
 import { tokenPattern } from "../crypto.js";
 import { hubGate, superAdminGate, parseRootAdmins, parseRootAdminNames } from "./gates.js";
@@ -35,6 +35,8 @@ const ADMIN_KEY_LABEL = "TelegramQrHubAdminSession";
 // all still in the console, so a flood of scans costs the admins at most six messages.
 const REQUEST_NOTICES_PER_HOUR = 5;
 
+const UNAVAILABLE_TEXT = "Couldn't check your access just now. Scan the same QR code again in a moment.";
+
 /**
  * @param {object} config
  * @param {string} [config.botToken]       Required unless `telegram` is supplied.
@@ -46,7 +48,10 @@ const REQUEST_NOTICES_PER_HOUR = 5;
  *   removed from the console — that is what makes locking yourself out impossible. Give one a name
  *   with "111:Ada" and the console shows Ada, not 111, wherever it says who did something.
  * @param {string} config.sessionSecret    Signs the console's session cookie. Use a dedicated secret.
- * @param {string} [config.webhookSecret]  The `secret_token` given to setWebhook. Set it.
+ * @param {string} config.webhookSecret    The `secret_token` given to setWebhook. Required: without it
+ *   anyone could post a forged update and sign in to the console as a super admin.
+ * @param {boolean} [config.allowUnverifiedWebhook=false]  Do without `webhookSecret`. Only when something
+ *   in front of the hub has already checked that updates come from Telegram.
  * @param {string} [config.webhookPath="/telegram/webhook"]
  * @param {string} [config.adminPath="/admin"]
  * @param {string} [config.apiPath="/hub-api"]  Where sites call the hub (see ./api.js). A site's
@@ -73,6 +78,7 @@ export function createHub(config) {
     superAdmins,
     sessionSecret,
     webhookSecret,
+    allowUnverifiedWebhook,
     webhookPath = "/telegram/webhook",
     adminPath = "/admin",
     adminUrl,
@@ -91,6 +97,7 @@ export function createHub(config) {
   if (!botUsername) throw new Error("createHub: `botUsername` is required");
   if (!telegram) throw new Error("createHub: pass `botToken` or `telegram`");
   if (!sessionSecret || typeof sessionSecret !== "string") throw new Error("createHub: `sessionSecret` is required");
+  assertWebhookSecret(webhookSecret, allowUnverifiedWebhook, "createHub: `webhookSecret`");
   if (!PATH_RE.test(adminPath)) throw new Error("createHub: `adminPath` must look like /admin (no trailing slash)");
   if (!PATH_RE.test(webhookPath)) throw new Error("createHub: `webhookPath` must look like /telegram/webhook");
   if (!PATH_RE.test(apiPath)) throw new Error("createHub: `apiPath` must look like /hub-api (no trailing slash)");
@@ -129,6 +136,7 @@ export function createHub(config) {
       siteName: "Hub admin",
       deniedText: "Your Telegram account isn't a super admin of this hub.",
       botDeniedText: "🔒 You're not a super admin of this hub.",
+      botUnavailableText: UNAVAILABLE_TEXT,
       botSuccessText: "✅ Signed in to the hub admin console — head back to your browser tab.",
       ...branding,
     },
@@ -165,7 +173,9 @@ export function createHub(config) {
   async function handleUpdate(update) {
     const message = update?.message;
     const parsed = parseStart(message?.text);
-    if (!parsed || !message?.from) return false;
+    // A sign-in link always opens a private chat, and a bot account (Telegram's shared stand-in for
+    // anonymous group admins, say) is not a person to sign in or to list as asking to join.
+    if (!parsed || !message?.from || message.from.is_bot || !isPrivateChat(message)) return false;
 
     if (parsed.namespace === ADMIN_NAMESPACE) return handleAdminStart(update);
 
@@ -176,7 +186,7 @@ export function createHub(config) {
       if (site) record = await store.get(parsed.token, parsed.namespace);
     } catch (err) {
       onError(err, update);
-      await reply(message, "Couldn't check your access just now. Scan the same QR code again in a moment.");
+      await reply(message, UNAVAILABLE_TEXT);
       return true;
     }
 
@@ -244,6 +254,7 @@ export function createHub(config) {
       session: { secret: sessionSecret },
       branding: {
         botSuccessText: `✅ You're signed in to ${name} — head back to your browser tab.`,
+        botUnavailableText: UNAVAILABLE_TEXT,
         get botDeniedText() {
           switch (refusal) {
             case "namespace_disabled":

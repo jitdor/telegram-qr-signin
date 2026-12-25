@@ -15,7 +15,7 @@ import { DoOidcStore, DoLoginStore, defineQrAuthStorage } from "../src/do.js";
 import { createPkcePair } from "../src/oidc/pkce.js";
 import { renderConsentPage } from "../src/oidc/consent-page.js";
 import { parseCookies } from "../src/session.js";
-import { makeFakeTelegram, makeFakeD1, makeFakeKV, makeFakeDONamespace, makeRequest, cookieFrom, ALICE } from "./helpers.mjs";
+import { makeFakeTelegram, makeFakeD1, makeFakeKV, makeFakeDONamespace, makeRequest, cookieFrom, ALICE, scanOf } from "./helpers.mjs";
 
 const ISSUER = "https://auth.example.com";
 const REDIRECT = "https://app-a.example.com/callback";
@@ -75,7 +75,7 @@ const post = (oidc, body) =>
 
 async function firstTokens(oidc, auth) {
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start idp_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start idp_${scanOf(token)}`, from: ALICE });
   const polled = await auth.poll(makeRequest(`${ISSUER}/auth/poll?token=${token}`));
   const cookie = `${auth.cookieName}=${cookieFrom(polled, auth.cookieName)}`;
 

@@ -32,11 +32,14 @@ import { matchRedirectUri, verifyClientSecret, subjectFor, CONFIDENTIAL_CLIENT }
 import { verifyChallenge, isValidChallenge, S256 } from "./pkce.js";
 import { renderConsentPage, renderErrorPage } from "./consent-page.js";
 import { normalize as normalizeGate } from "../gates.js";
+import { framingHeaders } from "../provider.js";
+import { ipOrNull } from "../client-ip.js";
 
 const DEFAULTS = {
   accessTokenTtlSeconds: 3600, // 1 hour
   idTokenTtlSeconds: 3600,
-  refreshTokenTtlSeconds: 30 * 24 * 3600, // 30 days
+  refreshTokenTtlSeconds: 30 * 24 * 3600, // 30 days, renewed by each refresh...
+  refreshTokenMaxAgeSeconds: 90 * 24 * 3600, // ...up to 90 days after the sign-in that started it
   codeTtlSeconds: 60,
   requestTtlSeconds: 15 * 60,
   requirePkce: true,
@@ -60,6 +63,13 @@ const DEFAULTS = {
  * @param {Function} [config.rateLimit]  `async (key, ctx) => boolean` — false to reject. Wire this
  *                                    to your platform's limiter before opening to third parties;
  *                                    /token and /authorize are unauthenticated by definition.
+ *                                    Keys: `authorize:<client_id>`; `client_auth:<client_id>`, before a
+ *                                    client's secret is looked at on /token and /revoke (on Cloudflare
+ *                                    with `:<caller's address>` after it, so a stranger guessing cannot
+ *                                    use up the real client's allowance); and `token:<client_id>` once
+ *                                    the client has proved who it is.
+ * @param {number} [config.refreshTokenMaxAgeSeconds=7776000]  How long after a sign-in its refresh
+ *                                    tokens can go on being renewed. `Infinity` for no limit.
  * @param {Function} [config.onEvent] `(event) => void` audit hook. Every issuance, denial and
  *                                    reuse detection passes through it.
  * @param {boolean|string[]} [config.cors=true]  CORS on the endpoints a browser app calls with
@@ -96,6 +106,10 @@ export function createOidcProvider(config) {
   if (issuer.endsWith("/")) throw new Error("createOidcProvider: `issuer` must not end with a slash");
 
   const options = { ...DEFAULTS, ...config };
+  const refreshMaxAge = config.refreshTokenMaxAgeSeconds ?? DEFAULTS.refreshTokenMaxAgeSeconds;
+  if (typeof refreshMaxAge !== "number" || !(refreshMaxAge > 0)) {
+    throw new Error("createOidcProvider: `refreshTokenMaxAgeSeconds` must be a positive number (Infinity for no limit)");
+  }
   const signingKey = keys[0];
 
   const paths = {
@@ -148,7 +162,7 @@ export function createOidcProvider(config) {
     let parked = null;
 
     if (resumeId) {
-      parked = await store.peekRequest(resumeId);
+      parked = REQUEST_ID_RE.test(resumeId) ? await store.peekRequest(resumeId) : null;
       if (!parked) {
         return errorPage("invalid_request", "This sign-in took too long. Start again from the app.");
       }
@@ -339,7 +353,7 @@ export function createOidcProvider(config) {
     const csrf = String(form.get("csrf") ?? "");
     const decision = String(form.get("decision") ?? "");
 
-    const saved = await store.peekRequest(requestId);
+    const saved = REQUEST_ID_RE.test(requestId) ? await store.peekRequest(requestId) : null;
     if (!saved) return errorPage("invalid_request", "This sign-in expired. Start again from the app.");
 
     // Three checks, all necessary: the form must carry the token we generated (CSRF), and the
@@ -384,9 +398,17 @@ export function createOidcProvider(config) {
 
   async function issueCode({ client, redirectUri, scopes, session, params }) {
     const code = randomToken(32);
+    // Chosen now, not at redemption, so that a second redemption can find what the first one started.
+    const familyId = randomToken(16);
+    await store.saveRequest(
+      await codeMarkerId(code),
+      { familyId, clientId: client.client_id, codeExpiresAt: now() + options.codeTtlSeconds },
+      options.codeTtlSeconds + CODE_MARKER_TTL_SECONDS
+    );
     await store.saveCode(
       code,
       {
+        familyId,
         clientId: client.client_id,
         redirectUri,
         scopes,
@@ -464,6 +486,12 @@ export function createOidcProvider(config) {
 
     if (!clientId) return { ok: false, response: tokenError("invalid_client", "client_id is required", 401) };
 
+    // Before the secret is looked at: a limiter that only sees callers who already proved who they are
+    // never sees the ones guessing.
+    if (rateLimit && !(await rateLimit(clientAuthKey(clientId, request), { request }))) {
+      return { ok: false, response: tokenError("temporarily_unavailable", "Rate limited", 429) };
+    }
+
     const client = await clients.get(clientId);
     // Same error for unknown client and wrong secret, so this endpoint cannot be used to enumerate
     // which client ids exist.
@@ -486,6 +514,17 @@ export function createOidcProvider(config) {
 
     const payload = await store.consumeCode(body.code);
     if (!payload) {
+      // A code that comes back after it was redeemed has been copied, and whichever of the two callers
+      // was first may be the thief. End what the first redemption started (RFC 6749 4.1.2).
+      const spent = await store.peekRequest(await codeMarkerId(body.code));
+      if (spent) {
+        await store.revokeFamily(spent.familyId);
+        // Past the code's own lifetime it may simply never have been redeemed, so that is not reported as reuse.
+        if (now() < spent.codeExpiresAt) {
+          onEvent({ type: "token.code_reuse", client_id: client.client_id, issued_to: spent.clientId, family: spent.familyId });
+          return tokenError("invalid_grant", CODE_REJECTED);
+        }
+      }
       onEvent({ type: "token.bad_code", client_id: client.client_id });
       return tokenError("invalid_grant", CODE_REJECTED);
     }
@@ -518,15 +557,17 @@ export function createOidcProvider(config) {
       scopes: payload.scopes,
       nonce: payload.nonce,
       authTime: payload.authTime,
-      familyId: randomToken(16),
+      familyId: payload.familyId ?? randomToken(16), // absent on a code issued just before an upgrade
+      familyStartedAt: now(),
     });
   }
 
   async function grantRefreshToken(client, body, request) {
     if (!body.refresh_token) return tokenError("invalid_request", "refresh_token is required");
 
-    const payload = await store.getRefreshToken(body.refresh_token);
-    if (!payload) return tokenError("invalid_grant", "That refresh token is invalid or expired");
+    const found = await findRefreshToken(body.refresh_token);
+    if (!found) return tokenError("invalid_grant", "That refresh token is invalid or expired");
+    const { key, payload } = found;
     if (payload.clientId !== client.client_id) {
       return tokenError("invalid_grant", "That refresh token was not issued to this client");
     }
@@ -540,6 +581,21 @@ export function createOidcProvider(config) {
       return tokenError("invalid_grant", "That refresh token has already been used");
     };
     if (payload.used) return reuse();
+
+    // Rotation renews the token, so without this a grant refreshed often enough would never end. A
+    // family from before this was recorded starts its clock now.
+    const familyStartedAt = payload.familyStartedAt ?? now();
+    if (familyStartedAt + refreshMaxAge <= now()) {
+      await store.revokeFamily(payload.familyId);
+      return tokenError("invalid_grant", "That sign-in is too old to refresh. Sign in again");
+    }
+
+    // Scope may narrow on refresh, never widen. Checked before the token is spent, so asking for too
+    // much costs the client nothing.
+    const requested = [...new Set(String(body.scope ?? "").split(/\s+/).filter(Boolean))];
+    if (!requested.every((scope) => payload.scopes.includes(scope))) {
+      return tokenError("invalid_scope", "A refresh cannot ask for a scope that was not granted");
+    }
 
     // Refresh is a side door next to /authorize, so it faces the same checks. Without them, someone
     // removed from the group would keep minting tokens until the refresh TTL ran out.
@@ -572,26 +628,38 @@ export function createOidcProvider(config) {
 
     // The spend itself is one atomic store operation. Reading `used`, awaiting the checks above and
     // then writing `used: true` would let two simultaneous requests both win.
-    const rotation = await store.rotateRefreshToken(body.refresh_token);
+    const rotation = await store.rotateRefreshToken(key);
     if (rotation.status === "reused") return reuse();
     if (rotation.status !== "ok") return tokenError("invalid_grant", "That refresh token is invalid or expired");
-
-    const requested = String(body.scope ?? "").split(/\s+/).filter(Boolean);
-    // Scope may narrow on refresh, never widen.
-    const scopes = requested.length ? requested.filter((scope) => payload.scopes.includes(scope)) : payload.scopes;
 
     return issueTokens({
       client,
       userId: payload.userId,
       profile: payload.profile,
-      scopes,
+      scopes: requested.length ? requested : payload.scopes,
+      grantedScopes: payload.scopes, // narrowing is for this access token; the grant keeps its scope
       nonce: null, // nonce belongs to the original authentication, never to a refresh
       authTime: payload.authTime,
       familyId: payload.familyId,
+      familyStartedAt,
     });
   }
 
-  async function issueTokens({ client, userId, profile, scopes, nonce, authTime, familyId }) {
+  /**
+   * Looks a presented refresh token up. The store is given a hash, so a copy of the database (or of a
+   * backup) holds nothing that can be presented here. A token issued before that was so is found under
+   * its own value, and its replacement is stored hashed.
+   */
+  async function findRefreshToken(token) {
+    if (!REFRESH_TOKEN_RE.test(token)) return null;
+    for (const key of [await refreshTokenKey(token), token]) {
+      const payload = await store.getRefreshToken(key);
+      if (payload) return { key, payload };
+    }
+    return null;
+  }
+
+  async function issueTokens({ client, userId, profile, scopes, grantedScopes = scopes, nonce, authTime, familyId, familyStartedAt }) {
     const issuedAt = now();
     const sub = await subjectFor(client, userId, pairwiseSalt);
 
@@ -614,35 +682,38 @@ export function createOidcProvider(config) {
       "at+jwt"
     );
 
-    const idToken = await signJwt(
-      {
-        iss: issuer,
-        sub,
-        aud: client.client_id,
-        iat: issuedAt,
-        exp: issuedAt + options.idTokenTtlSeconds,
-        ...(authTime ? { auth_time: authTime } : {}),
-        ...(nonce ? { nonce } : {}),
-        ...(scopes.includes("profile") ? profileClaims(profile) : {}),
-      },
-      signingKey,
-      "JWT"
-    );
+    // Only for `openid`: a refresh narrowed to something else is plain OAuth and gets no identity.
+    const idToken = scopes.includes("openid")
+      ? await signJwt(
+          {
+            iss: issuer,
+            sub,
+            aud: client.client_id,
+            iat: issuedAt,
+            exp: issuedAt + options.idTokenTtlSeconds,
+            ...(authTime ? { auth_time: authTime } : {}),
+            ...(nonce ? { nonce } : {}),
+            ...(scopes.includes("profile") ? profileClaims(profile) : {}),
+          },
+          signingKey,
+          "JWT"
+        )
+      : undefined;
 
     const response = {
       access_token: accessToken,
       token_type: "Bearer",
       expires_in: options.accessTokenTtlSeconds,
-      id_token: idToken,
+      ...(idToken ? { id_token: idToken } : {}),
       scope: scopes.join(" "),
     };
 
-    if (scopes.includes("offline_access")) {
+    if (grantedScopes.includes("offline_access")) {
       const refreshToken = randomToken(32);
       await store.saveRefreshToken(
-        refreshToken,
-        { clientId: client.client_id, userId, profile, scopes, familyId, authTime, used: false },
-        options.refreshTokenTtlSeconds
+        await refreshTokenKey(refreshToken),
+        { clientId: client.client_id, userId, profile, scopes: grantedScopes, familyId, familyStartedAt, authTime, used: false },
+        Math.min(options.refreshTokenTtlSeconds, familyStartedAt + refreshMaxAge - issuedAt)
       );
       response.refresh_token = refreshToken;
     }
@@ -709,7 +780,7 @@ export function createOidcProvider(config) {
 
     const token = body.token;
     if (token) {
-      const payload = await store.getRefreshToken(token);
+      const payload = (await findRefreshToken(token))?.payload;
       // Only the client the token belongs to may revoke it. RFC 7009 says respond 200 regardless,
       // so a caller cannot probe which tokens exist.
       if (payload && payload.clientId === authenticated.client.client_id) {
@@ -819,6 +890,30 @@ export function createOidcProvider(config) {
 // (valid code? right client? right verifier?). The distinctions go to onEvent instead.
 const CODE_REJECTED = "The authorization code is invalid, expired, or does not match this request";
 
+// What randomToken() makes for each. Checked before the store is asked, because both share a keyspace with
+// something a caller must not be able to name: a spent code's marker sits among the requests, and a
+// refresh token's hash is the key it is stored under.
+const REQUEST_ID_RE = /^[0-9a-f]{32}$/;
+const REFRESH_TOKEN_RE = /^[0-9a-f]{64}$/;
+
+// How long after a code dies a second use of it is still recognised as one.
+const CODE_MARKER_TTL_SECONDS = 24 * 3600;
+
+const MAX_RATE_LIMIT_ID_LENGTH = 100;
+
+async function sha256Hex(text) {
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
+}
+
+const codeMarkerId = async (code) => `code:${await sha256Hex(code)}`;
+const refreshTokenKey = async (token) => `sha256:${await sha256Hex(token)}`;
+
+function clientAuthKey(clientId, request) {
+  // `cf` exists only when Cloudflare delivered the request, which is when this header can be believed.
+  const ip = request.cf ? ipOrNull(request.headers.get("CF-Connecting-IP")) : null;
+  return `client_auth:${clientId.slice(0, MAX_RATE_LIMIT_ID_LENGTH)}${ip ? `:${ip}` : ""}`;
+}
+
 // Bounds for values we echo into redirect URLs and sign into JWTs.
 const MAX_ECHOED_LENGTH = 512;
 
@@ -863,14 +958,14 @@ function errorResponse(error, description, pageOptions) {
     // 429. The /token endpoint's 503 for the same code (refresh gate unreachable) is a different
     // condition: the service could not answer, rather than the caller asking too often.
     status: error === "temporarily_unavailable" ? 429 : 400,
-    headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store", ...framingHeaders("'none'") },
   });
 }
 
 function html(body, status = 200) {
   return new Response(body, {
     status,
-    headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store", ...framingHeaders("'none'") },
   });
 }
 

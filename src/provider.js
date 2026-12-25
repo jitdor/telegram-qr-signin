@@ -20,7 +20,8 @@
 // there is no QR path through it. Deep-link `/start` payloads are the only mechanism Telegram
 // offers where a scan alone carries a server-chosen nonce back to you.
 
-import { randomToken, tokenPattern } from "./crypto.js";
+import { hmacSha256, randomToken, timingSafeEqualHex, toHex, tokenPattern } from "./crypto.js";
+import { clientIp } from "./client-ip.js";
 import { qrSvg as renderQrSvg } from "./qr.js";
 import { createSessionCodec, DEFAULT_MAX_AGE_SECONDS } from "./session.js";
 import { TelegramClient, displayName, toAuthUser } from "./telegram.js";
@@ -29,8 +30,11 @@ import { renderLoginPage as defaultRenderLoginPage, renderScanEndedPage } from "
 import { fontResponse } from "./fonts/index.js";
 import { previewFileName, previewResponse } from "./preview/index.js";
 
-/** The status values `/auth/poll` can return. A custom login page must understand all five. */
-export const POLL_STATUSES = ["pending", "confirmed", "expired", "invalid", "denied"];
+/**
+ * The status values `/auth/poll` can return. A custom login page must understand all
+ * six; "unavailable" (503) means the gate could not decide just now, so keep polling as for "pending".
+ */
+export const POLL_STATUSES = ["pending", "confirmed", "expired", "invalid", "denied", "unavailable"];
 
 /**
  * Header set on every sign-in page response. `Cache-Control: no-store` keeps browsers and proxies
@@ -41,6 +45,10 @@ export const LOGIN_PAGE_HEADER = "X-Telegram-Qr-Auth";
 
 const DEFAULT_TOKEN_TTL_SECONDS = 600; // 10 minutes — long enough to find your phone, short enough to matter
 const NAMESPACE_RE = /^[A-Za-z0-9-]{1,24}$/; // no "_": it is the payload separator
+const POLL_KEY_LABEL = "TelegramQrAuthPollKey"; // domain separation from the session key, which shares its secret
+const MAX_USER_AGENT_LENGTH = 300;
+// One or more CSP sources. No ";" or ",", which would end the directive or the policy.
+const FRAME_ANCESTORS_RE = /^[^;,\u0000-\u001f\u007f]+$/;
 
 /**
  * @param {object} config
@@ -77,6 +85,8 @@ const NAMESPACE_RE = /^[A-Za-z0-9-]{1,24}$/; // no "_": it is the payload separa
  *   have no cookie jar — a desktop app, a CLI, a PHP or C# backend on another domain. Off by
  *   default because handing the session value to page JavaScript is precisely what `HttpOnly`
  *   exists to prevent: turn it on only when non-browser clients are the ones polling.
+ * @param {string} [config.frameAncestors="'none'"]  Who may show the sign-in page in a frame, as a CSP
+ *   `frame-ancestors` value such as "'self'" or "https://portal.example.com". Nobody, by default.
  * @param {Function} [config.now]           Clock override, returns epoch seconds. Tests only.
  */
 export function createTelegramQrAuth(config) {
@@ -99,6 +109,7 @@ export function createTelegramQrAuth(config) {
     claims,
     captureClient = true,
     allowAssertions = false,
+    frameAncestors = "'none'",
     now = () => Math.floor(Date.now() / 1000),
   } = config;
 
@@ -113,6 +124,10 @@ export function createTelegramQrAuth(config) {
     throw new Error("createTelegramQrAuth: `qrOrigin` must be an https URL such as https://app.example.com");
   }
 
+  if (typeof frameAncestors !== "string" || !FRAME_ANCESTORS_RE.test(frameAncestors)) {
+    throw new Error("createTelegramQrAuth: `frameAncestors` must be a CSP source list such as \"'self'\" or \"https://portal.example.com\"");
+  }
+
   const sessionOptions = config.session ?? {};
   const codec = createSessionCodec({
     cookieName: `${namespace}_session`,
@@ -124,6 +139,31 @@ export function createTelegramQrAuth(config) {
   });
 
   const TOKEN_RE = tokenPattern(tokenBytes);
+
+  // Two tokens, because the QR is public to anyone who can see the screen. The SCAN token is what the
+  // QR carries and what the bot confirms. The POLL token is what the browser collects the session
+  // with: the scan token plus a MAC only this server can make, so photographing the QR (or reading the
+  // chat, or the phone's history) is not enough to pick up someone else's sign-in. Derived rather than
+  // stored, so no store has to know about it.
+  let pollKey = null; // the bytes, not a promise: Workers will not let one request await another's
+
+  async function pollTokenFor(scanToken) {
+    pollKey ??= await hmacSha256(new TextEncoder().encode(POLL_KEY_LABEL), sessionOptions.secret ?? botToken);
+    return `${scanToken}.${toHex(await hmacSha256(pollKey, `${namespace}:${scanToken}`)).slice(0, 32)}`;
+  }
+
+  /** The scan token inside a poll token; a bare scan token comes back as it is. */
+  function scanTokenOf(token) {
+    return String(token ?? "").split(".")[0];
+  }
+
+  /** The scan token if `presented` is a poll token this server made, else null. */
+  async function verifyPollToken(presented) {
+    const scanToken = scanTokenOf(presented);
+    if (!TOKEN_RE.test(scanToken)) return null;
+    return timingSafeEqualHex(presented, await pollTokenFor(scanToken)) ? scanToken : null;
+  }
+
   const pollPath = joinPath(basePath, "poll");
   const loginPath = joinPath(basePath, "login");
   const logoutPath = joinPath(basePath, "logout");
@@ -134,9 +174,9 @@ export function createTelegramQrAuth(config) {
   const fontsPrefix = `${fontsPath}/`;
   const previewPath = joinPath(basePath, previewFileName());
 
-  /** `<namespace>_<token>` — what the QR carries and what `/start` hands back. */
+  /** `<namespace>_<scan token>` — what the QR carries and what `/start` hands back. Never the poll token. */
   function payloadFor(token) {
-    return `${namespace}_${token}`;
+    return `${namespace}_${scanTokenOf(token)}`;
   }
 
   function deepLinkFor(token) {
@@ -150,7 +190,7 @@ export function createTelegramQrAuth(config) {
 
   /** What the QR encodes: https://<qrOrigin>/auth/q/<token> when `qrOrigin` is set, else the t.me deep link. */
   function qrLinkFor(token) {
-    return qrOrigin ? `${qrOrigin}${scanPrefix}${token}` : deepLinkFor(token);
+    return qrOrigin ? `${qrOrigin}${scanPrefix}${scanTokenOf(token)}` : deepLinkFor(token);
   }
 
   /**
@@ -170,22 +210,25 @@ export function createTelegramQrAuth(config) {
     return TOKEN_RE.test(token) ? token : null;
   }
 
-  /** Mints a token and returns everything needed to display it. */
+  /**
+   * Mints a sign-in and returns everything needed to display it. `token` is what the page polls with
+   * and belongs to this browser alone; what may be shown to anyone is in `payload` and the links.
+   */
   async function beginLogin({ request } = {}) {
-    const token = randomToken(tokenBytes);
+    const scanToken = randomToken(tokenBytes);
     await store.create({
-      token,
+      token: scanToken,
       namespace,
       expiresAt: now() + tokenTtlSeconds,
       client: captureClient && request ? describeClient(request) : null,
     });
-    const qrLink = qrLinkFor(token);
+    const qrLink = qrLinkFor(scanToken);
     return {
-      token,
-      deepLink: deepLinkFor(token),
-      appLink: appLinkFor(token),
+      token: await pollTokenFor(scanToken),
+      deepLink: deepLinkFor(scanToken),
+      appLink: appLinkFor(scanToken),
       qrLink,
-      payload: payloadFor(token),
+      payload: payloadFor(scanToken),
       svg: renderQrSvg(qrLink, qrOptions),
       expiresIn: tokenTtlSeconds,
     };
@@ -224,6 +267,7 @@ export function createTelegramQrAuth(config) {
       "Cache-Control": "no-store, must-revalidate",
       // ...and a service worker ignores Cache-Control, so give it something to check instead.
       [LOGIN_PAGE_HEADER]: "login",
+      ...framingHeaders(frameAncestors),
     });
     if (clearCookie) headers.append("Set-Cookie", codec.clearCookieHeader());
     return new Response(await loginPage({ error, request, redirectTo: to }), { status, headers });
@@ -231,16 +275,21 @@ export function createTelegramQrAuth(config) {
 
   /**
    * Bot side. Confirms a scanned token against the authorization gate.
-   * Returns `{ ok, reason, user }`; reasons are "bad_token" | "unknown_or_used" | a gate reason.
+   * Returns `{ ok, reason, user }`; reasons are "bad_token" | "not_a_person" | "unknown_or_used" | a
+   * gate reason. `transient: true` on a refusal means the gate could not decide, so scanning again may work.
    */
-  async function confirm({ token, user: rawUser }) {
-    if (!token || !TOKEN_RE.test(token)) return { ok: false, reason: "bad_token", user: null };
+  async function confirm({ token: presented, user: rawUser }) {
+    const token = scanTokenOf(presented);
+    if (!TOKEN_RE.test(token)) return { ok: false, reason: "bad_token", user: null };
+    // Telegram's stand-in accounts are bots: every anonymous group admin is the same
+    // GroupAnonymousBot, so signing it in would hand one identity to all of them.
+    if (rawUser?.is_bot) return { ok: false, reason: "not_a_person", user: null };
     const user = toAuthUser(rawUser);
 
     // The gate runs *before* the token is marked confirmed, so an unauthorized scan burns nothing:
     // the token stays pending and the real user can still use the same QR.
     const gate = normalizeGate(await authorize(user, { telegram, stage: "confirm" }));
-    if (!gate.ok) return { ok: false, reason: gate.reason, user };
+    if (!gate.ok) return { ok: false, reason: gate.reason, user, ...(gate.transient ? { transient: true } : {}) };
 
     const record = await store.get(token, namespace);
     const confirmed = await store.confirm(token, namespace, user);
@@ -265,9 +314,16 @@ export function createTelegramQrAuth(config) {
     const url = new URL(request.url);
     if (request.method !== "GET") return jsonResponse({ status: "invalid" }, 405);
 
-    const token = url.searchParams.get("token") || "";
-    // Reject junk before it reaches the store — this endpoint is unauthenticated by definition.
-    if (!TOKEN_RE.test(token)) return jsonResponse({ status: "invalid" }, 400);
+    const wantsAssertion = url.searchParams.get("mode") === "token";
+    // This response can set the session cookie, so it must only ever answer the sign-in page's own
+    // fetch. Otherwise a link to a sign-in the attacker has already approved would quietly sign the
+    // person who follows it in to the attacker's account. Refused before the token is touched.
+    if (!wantsAssertion && !isPageFetch(request)) return jsonResponse({ status: "invalid" }, 403);
+
+    // Reject junk, and scan tokens copied off someone's QR, before they reach the store: this
+    // endpoint is unauthenticated by definition.
+    const token = await verifyPollToken(url.searchParams.get("token") || "");
+    if (!token) return jsonResponse({ status: "invalid" }, 400);
 
     const record = await store.get(token, namespace);
     if (!record) return jsonResponse({ status: "invalid" });
@@ -280,12 +336,20 @@ export function createTelegramQrAuth(config) {
       return jsonResponse({ status: "pending" });
     }
 
-    const wantsAssertion = url.searchParams.get("mode") === "token";
     if (wantsAssertion && !allowAssertions) {
       return jsonResponse({ status: "invalid", error: "assertion mode is not enabled on this deployment" }, 400);
     }
 
     if (record.status === "confirmed") {
+      // Re-check authorization even though the bot already did at scan time. It costs one API call
+      // and it closes the window between "scanned" and "polled". It runs before the confirmation is
+      // spent, so a gate that could not decide (an outage) leaves it in place for the next poll.
+      const gate =
+        record.expiresAt <= now() ? null : normalizeGate(await authorize(record.user, { telegram, request, stage: "poll" }));
+      if (gate && !gate.ok && gate.transient) {
+        return jsonResponse({ status: "unavailable", reason: gate.reason }, 503, new Headers({ "Retry-After": "5" }));
+      }
+
       // Single-use, whatever happens next, and taken atomically: of two polls racing for one
       // confirmation, exactly one gets the record back and the other sees nothing.
       const consumed = await consumeRecord(token);
@@ -293,11 +357,12 @@ export function createTelegramQrAuth(config) {
 
       // The TTL bounds the whole sign-in, not just the scan: a confirmation nobody collected in
       // time is as dead as a QR nobody scanned.
-      if (consumed.expiresAt <= now()) return jsonResponse({ status: "expired" });
+      if (!gate || consumed.expiresAt <= now()) return jsonResponse({ status: "expired" });
 
-      // Re-check authorization even though the bot already did at scan time. It costs one API call
-      // and it closes the window between "scanned" and "polled".
-      const gate = normalizeGate(await authorize(consumed.user, { telegram, request, stage: "poll" }));
+      // On a store without an atomic `confirm` (KV), a second scan can overwrite the first in between.
+      // The verdict above was about the first person, so it cannot be used for the second.
+      if (consumed.user?.id !== record.user?.id) return jsonResponse({ status: "invalid" });
+
       if (!gate.ok) return jsonResponse({ status: "denied", reason: gate.reason });
 
       const value = await codec.sign(sessionClaims(consumed.user));
@@ -346,6 +411,7 @@ export function createTelegramQrAuth(config) {
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
         [LOGIN_PAGE_HEADER]: "scan",
+        ...framingHeaders("'none'"),
       },
     });
   }
@@ -512,6 +578,10 @@ export function createTelegramQrAuth(config) {
 
 function replyTextFor(result, branding = {}) {
   if (result.ok) return branding.botSuccessText ?? "✅ You're signed in — head back to your browser tab.";
+  // Any gate that could not decide, not only Telegram's: "no access" would be untrue.
+  if (result.transient && result.reason !== "telegram_unavailable") {
+    return branding.botUnavailableText ?? "Couldn't check your access just now. Scan the same QR code again in a moment.";
+  }
   switch (result.reason) {
     case "bad_token":
       return branding.botBadTokenText ?? "That sign-in link looks invalid. Open the sign-in page again and scan the new QR code.";
@@ -545,11 +615,34 @@ function returnPathOf(request) {
   }
 }
 
+/**
+ * Whether this is a script on a page of ours fetching, not a link, a form, a frame or another site.
+ * Browsers say so in Sec-Fetch-*, which a page cannot forge. One too old to send them is told apart by
+ * Accept: a navigation asks for text/html and `fetch` does not. (Older browsers' cross-site
+ * subresources need no check: they do not store a SameSite cookie from one.) Same-site is allowed, for
+ * a sign-in page on a sibling subdomain.
+ */
+function isPageFetch(request) {
+  const mode = request.headers.get("Sec-Fetch-Mode");
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (mode === null && site === null) return !(request.headers.get("Accept") ?? "").includes("text/html");
+  return mode !== "navigate" && site !== "cross-site";
+}
+
+/** Headers that say who may show a page in a frame. X-Frame-Options covers browsers without CSP, where it can. */
+export function framingHeaders(frameAncestors) {
+  const legacy = { "'none'": "DENY", "'self'": "SAMEORIGIN" }[frameAncestors.trim()];
+  return {
+    "Content-Security-Policy": `frame-ancestors ${frameAncestors.trim()}`,
+    ...(legacy ? { "X-Frame-Options": legacy } : {}),
+  };
+}
+
 /** Mint-time context, echoed back by the bot so the user can see what they are signing into. */
 function describeClient(request) {
   return {
-    ip: request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || null,
-    userAgent: request.headers.get("User-Agent") || null,
+    ip: clientIp(request),
+    userAgent: request.headers.get("User-Agent")?.slice(0, MAX_USER_AGENT_LENGTH) || null,
     origin: safeOrigin(request.url),
     at: new Date().toISOString(),
   };

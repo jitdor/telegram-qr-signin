@@ -11,7 +11,7 @@ import { hubGate } from "../src/hub/gates.js";
 import { MemoryHubStore } from "../src/hub/store.js";
 import { D1HubStore } from "../src/hub/d1-store.js";
 import { ACCESS_MODES } from "../src/hub/validate.js";
-import { makeFakeD1, makeRequest, cookieFrom } from "./helpers.mjs";
+import { makeFakeD1, makeRequest, cookieFrom, scanOf } from "./helpers.mjs";
 import { ROOT, ADMIN2, ALICE, BOB, MALLORY, makeHub, makeSite, login, startUpdate, webhookRequest, signInToConsole, get, post, redirectTarget } from "./hub-helpers.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -27,7 +27,7 @@ async function setup({ mode = "approval", config } = {}) {
 /** Mints a QR on the site and scans it as `user` through the hub's webhook. */
 async function scan(ctx, user) {
   const { token } = await login(ctx.site);
-  const response = await ctx.hub.webhook(webhookRequest(startUpdate(`/start forum_${token}`, user)));
+  const response = await ctx.hub.webhook(webhookRequest(startUpdate(`/start forum_${scanOf(token)}`, user)));
   assert.equal(response.status, 200);
   return token;
 }
@@ -147,7 +147,7 @@ test("the notice link uses adminUrl when it is configured", async () => {
 test("with no adminUrl and no webhook call to learn the address from, the notice simply has no link", async () => {
   const ctx = await setup();
   const { token } = await login(ctx.site);
-  await ctx.hub.handleUpdate(startUpdate(`/start forum_${token}`, MALLORY)); // not through the webhook
+  await ctx.hub.handleUpdate(startUpdate(`/start forum_${scanOf(token)}`, MALLORY)); // not through the webhook
   const [notice] = messagesTo(ctx, ROOT.id);
   assert.match(notice, /is asking to join/);
   assert.doesNotMatch(notice, /Review:/);

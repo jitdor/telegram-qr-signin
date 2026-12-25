@@ -7,13 +7,13 @@ import { hubGate, superAdminGate, parseRootAdmins, parseRootAdminNames } from ".
 import { MemoryHubStore } from "../src/hub/store.js";
 import { MemoryLoginStore } from "../src/stores/memory.js";
 import { chatMember } from "../src/gates.js";
-import { makeFakeTelegram, makeRequest, cookieFrom } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, cookieFrom, scanOf } from "./helpers.mjs";
 import { ROOT, ALICE, BOB, MALLORY, ORIGIN, makeHub, makeSite, login, plantLogin, visit, startUpdate, webhookRequest, lastReply, signInToConsole } from "./hub-helpers.mjs";
 
 /** Mints a QR on a site, scans it through the hub's webhook, polls the site. */
 async function signInToSite(ctx, site, user) {
   const { token } = await login(site);
-  const response = await ctx.hub.webhook(webhookRequest(startUpdate(`/start ${site.namespace}_${token}`, user)));
+  const response = await ctx.hub.webhook(webhookRequest(startUpdate(`/start ${site.namespace}_${scanOf(token)}`, user)));
   assert.equal(response.status, 200);
   const polled = await site.poll(makeRequest(`https://${site.namespace}.example/auth/poll?token=${token}`));
   const body = await polled.json();
@@ -58,9 +58,9 @@ test("a QR minted for one site cannot be redeemed as another", async () => {
   await ctx.registry.addGrant({ namespace: "wiki", id: ALICE.id });
   const { token } = await login(ctx.acme);
 
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start wiki_${token}`, ALICE)));
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start wiki_${scanOf(token)}`, ALICE)));
   assert.match(lastReply(ctx.telegram), /expired or was already used/i);
-  assert.equal((await ctx.store.get(token, "acme")).status, "pending", "the Acme token is untouched");
+  assert.equal((await ctx.store.get(scanOf(token), "acme")).status, "pending", "the Acme token is untouched");
 });
 
 test("revoking in the registry locks the person out of the site on their next request", async () => {
@@ -82,7 +82,7 @@ test("switching a site off, or deleting it, shuts it immediately and says why", 
   const { token } = await login(ctx.acme); // minted while the site was on
   await ctx.registry.updateNamespace("acme", { enabled: false });
   assert.equal((await ctx.acme.guard(makeRequest("https://acme.example/", { cookie }))).reason, "namespace_disabled");
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, ALICE)));
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, ALICE)));
   assert.match(lastReply(ctx.telegram), /switched off/i);
   await assert.rejects(login(ctx.acme), (err) => err.code === "namespace_disabled", "and the hub will not even start a sign-in for it");
 
@@ -150,12 +150,12 @@ test("the console's own scans go to the super-admin gate, not the registry", asy
   const ctx = await setup();
   const { token } = await ctx.hub.adminAuth.beginLogin();
 
-  await ctx.hub.handleUpdate(startUpdate(`/start hub-admin_${token}`, ALICE)); // granted on a site, but not an admin
+  await ctx.hub.handleUpdate(startUpdate(`/start hub-admin_${scanOf(token)}`, ALICE)); // granted on a site, but not an admin
   assert.match(lastReply(ctx.telegram), /not a super admin/i);
-  assert.equal((await ctx.store.get(token, "hub-admin")).status, "pending");
+  assert.equal((await ctx.store.get(scanOf(token), "hub-admin")).status, "pending");
 
-  await ctx.hub.handleUpdate(startUpdate(`/start hub-admin_${token}`, ROOT));
-  assert.equal((await ctx.store.get(token, "hub-admin")).status, "confirmed");
+  await ctx.hub.handleUpdate(startUpdate(`/start hub-admin_${scanOf(token)}`, ROOT));
+  assert.equal((await ctx.store.get(scanOf(token), "hub-admin")).status, "confirmed");
 });
 
 test("a registry outage is retryable: the visitor is asked to try again, nobody is signed out", async () => {
@@ -186,7 +186,7 @@ test("a registry outage while the hub looks up a scan gets a retry message, and 
   ctx.registry.getNamespace = async () => {
     throw new Error("D1 is down");
   };
-  const response = await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, ALICE)));
+  const response = await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, ALICE)));
   assert.equal(response.status, 200);
   assert.match(lastReply(ctx.telegram), /try again|scan the same/i);
   assert.equal(ctx.errors.length, 1);
@@ -233,7 +233,7 @@ test("a blocked person is refused on an open site, told plainly, and the QR stay
   assert.equal(result.status, "pending");
   assert.match(lastReply(ctx.telegram), /can't sign in to The forum/i);
   assert.doesNotMatch(lastReply(ctx.telegram), /Telegram ID|administrator/, "no invitation to ask for access");
-  assert.equal((await ctx.store.get(result.token, "forum")).status, "pending", "the real owner of the QR can still use it");
+  assert.equal((await ctx.store.get(scanOf(result.token), "forum")).status, "pending", "the real owner of the QR can still use it");
   assert.deepEqual(await ctx.registry.listRequests("forum"), []);
 
   assert.equal((await signInToSite(ctx, forum, BOB)).status, "confirmed", "everyone else is unaffected");
@@ -293,7 +293,7 @@ test("a site that is switched off stays off, whatever its mode", async () => {
   const forum = makeSite(ctx, "forum");
   const { token } = await login(forum); // minted while it was on
   await ctx.registry.updateNamespace("forum", { enabled: false });
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start forum_${token}`, BOB)));
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start forum_${scanOf(token)}`, BOB)));
   assert.match(lastReply(ctx.telegram), /switched off/i);
   assert.equal((await forum.authorize({ id: BOB.id }, { stage: "session", request: visit("https://forum.example") })).reason, "namespace_disabled");
 });
@@ -308,7 +308,7 @@ test("the refusal text follows the gate's verdict, even if the site changes betw
     return real(...args);
   };
   const { token } = await login(ctx.acme);
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, MALLORY)));
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, MALLORY)));
   assert.match(lastReply(ctx.telegram), /switched off/i);
 });
 
@@ -333,9 +333,9 @@ test("a QR shown at a URL the namespace is not registered for is refused at the 
   // ...and a QR that got into the store anyway (it should not be possible) is refused at the scan.
   const token = await plantLogin(ctx, "acme", { origin: STAGING });
 
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, ALICE))); // Alice IS granted
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, ALICE))); // Alice IS granted
   assert.match(lastReply(ctx.telegram), /isn't registered for Acme dashboard/i);
-  assert.equal((await ctx.store.get(token, "acme")).status, "pending", "nothing was spent or confirmed");
+  assert.equal((await ctx.store.get(scanOf(token), "acme")).status, "pending", "nothing was spent or confirmed");
   assert.deepEqual(await ctx.registry.listRequests("acme"), [], "and nothing is remembered about it");
 });
 
@@ -343,9 +343,9 @@ test("a QR that records no origin cannot be matched to the site, so it is refuse
   const ctx = await setup();
   await assert.rejects(ctx.acme.beginLogin(), (err) => err.code === "origin_not_allowed", "the hub will not start a sign-in with no origin");
   const token = await plantLogin(ctx, "acme", null); // nothing recorded about where it was shown
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, ALICE)));
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, ALICE)));
   assert.match(lastReply(ctx.telegram), /isn't registered for/i);
-  assert.equal((await ctx.store.get(token, "acme")).status, "pending");
+  assert.equal((await ctx.store.get(scanOf(token), "acme")).status, "pending");
 });
 
 test("a granted person's session is worthless at any other URL, even with the same cookie secret", async () => {
@@ -376,8 +376,8 @@ test("origin is the whole of scheme, host and port: near misses are refused", as
 test("the browser's poll is refused from an unregistered URL as well", async () => {
   const ctx = await setup();
   const { token } = await login(ctx.acme); // minted at the right place and scanned legitimately
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, ALICE)));
-  assert.equal((await ctx.store.get(token, "acme")).status, "confirmed");
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, ALICE)));
+  assert.equal((await ctx.store.get(scanOf(token), "acme")).status, "confirmed");
 
   const polled = await (await ctx.acme.poll(makeRequest(`${STAGING}/auth/poll?token=${token}`))).json();
   assert.deepEqual([polled.status, polled.reason], ["denied", "origin_not_allowed"]);
@@ -390,7 +390,7 @@ test("registering a second URL makes both work; removing one stops it on the nex
   const cookies = [];
   for (const [host, user] of both) {
     const { token } = await login(ctx.acme, host);
-    await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${token}`, user)));
+    await ctx.hub.webhook(webhookRequest(startUpdate(`/start acme_${scanOf(token)}`, user)));
     const polled = await ctx.acme.poll(makeRequest(`${host}/auth/poll?token=${token}`));
     assert.equal((await polled.json()).status, "confirmed", host);
     cookies.push(`${ctx.acme.cookieName}=${cookieFrom(polled, ctx.acme.cookieName)}`);
@@ -410,7 +410,7 @@ test("binding applies to an open site too: the whole world still cannot use it f
 
   await assert.rejects(login(forum, STAGING), (err) => err.code === "origin_not_allowed");
   const token = await plantLogin(ctx, "forum", { origin: STAGING });
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start forum_${token}`, BOB)));
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start forum_${scanOf(token)}`, BOB)));
   assert.match(lastReply(ctx.telegram), /isn't registered/i);
   assert.equal((await forum.authorize({ id: BOB.id }, { request: makeRequest(`${STAGING}/`), stage: "session" })).reason, "origin_not_allowed");
 });
@@ -530,6 +530,7 @@ test("createHub refuses a configuration that would be unusable or unsafe", () =>
     registry: new MemoryHubStore(),
     superAdmins: [1],
     sessionSecret: "s",
+    webhookSecret: "w",
   };
   assert.ok(createHub(base));
   assert.throws(() => createHub({ ...base, superAdmins: "" }), /superAdmins/);
@@ -558,7 +559,7 @@ test("custom paths are honoured end to end", async () => {
   const ctx = makeHub({ config: { adminPath: "/ops/console", webhookPath: "/tg" } });
   const cookie = await (async () => {
     const { token } = await ctx.hub.adminAuth.beginLogin();
-    await ctx.hub.handleUpdate(startUpdate(`/start hub-admin_${token}`, ROOT));
+    await ctx.hub.handleUpdate(startUpdate(`/start hub-admin_${scanOf(token)}`, ROOT));
     const polled = await ctx.hub.fetch(makeRequest(`${ORIGIN}/ops/console/auth/poll?token=${token}`));
     return `hub_admin_session=${cookieFrom(polled, "hub_admin_session")}`;
   })();

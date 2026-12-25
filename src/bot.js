@@ -7,6 +7,9 @@
 // `/start` handler they already have — that path is fully supported and no less complete.
 
 import { hmacSha256, toHex, timingSafeEqualHex } from "./crypto.js";
+import { ipOrNull } from "./client-ip.js";
+
+const MAX_ORIGIN_LENGTH = 200;
 
 /** Constant-time string compare: MACs both sides under the secret so length cannot leak either. */
 async function safeEqual(candidate, secret) {
@@ -44,7 +47,7 @@ export function createStartHandler(auth, options = {}) {
     const message = update?.message;
     const text = message?.text;
     const from = message?.from;
-    if (!text || !from) return false;
+    if (!text || !from || !isPrivateChat(message)) return false;
 
     // Cheap pre-check so this handler stays silent on every message that isn't ours — including
     // /start payloads belonging to a *different* app sharing the same bot.
@@ -78,18 +81,42 @@ export function createStartHandler(auth, options = {}) {
 
 /**
  * A whole webhook endpoint for a bot that does nothing but sign-ins. Verifies Telegram's secret
- * token header when you give it one — always do, on a public URL.
+ * token header: without that check anyone who finds the URL can post an update "from" any Telegram
+ * user and be signed in as them. So it refuses to be built without a secret, which also catches the
+ * usual mistake of an environment variable that was never set.
  *
  * @param {object} auth
  * @param {object} [options]  Everything createStartHandler takes, plus:
- * @param {string} [options.secretToken]  Value configured as `secret_token` on setWebhook.
+ * @param {string} options.secretToken  Value configured as `secret_token` on setWebhook. Required.
+ * @param {boolean} [options.allowUnverifiedWebhook=false]  Accept updates with no secret. Only when
+ *   something in front of this handler has already checked that they come from Telegram.
  * @param {Function} [options.onUnhandled]  `(update) => void|Promise` for updates that weren't sign-ins.
  * @param {Function} [options.onError]  `(err, update) => void|Promise` when handling an update
  *   throws. Defaults to `console.error`. The webhook answers 200 either way.
  */
 export function createWebhookHandler(auth, options = {}) {
-  const { secretToken, onUnhandled, onError, ...handlerOptions } = options;
+  const { secretToken, allowUnverifiedWebhook, onUnhandled, onError, ...handlerOptions } = options;
+  assertWebhookSecret(secretToken, allowUnverifiedWebhook, "createWebhookHandler: `secretToken`");
   return createUpdateEndpoint(createStartHandler(auth, handlerOptions), { secretToken, onUnhandled, onError });
+}
+
+/** Throws unless there is a secret to check updates against, or the caller said there need not be. */
+export function assertWebhookSecret(secret, allowUnverified, name) {
+  if (typeof secret === "string" && secret.trim() !== "") return;
+  if (allowUnverified === true && (secret === undefined || secret === null || secret === "")) return;
+  throw new Error(
+    `${name} is required: it is the secret_token given to setWebhook, and without it anyone can post a forged update and sign in as anybody. ` +
+      "Check that the environment variable is set. (`allowUnverifiedWebhook: true` turns this off, for when something in front already verifies updates.)"
+  );
+}
+
+/**
+ * Whether the message is in a private chat with the bot, which is where a sign-in link always opens.
+ * In a group the reply would show everyone where the sign-in came from.
+ */
+export function isPrivateChat(message) {
+  const type = message?.chat?.type;
+  return type === undefined || type === "private";
 }
 
 /**
@@ -139,9 +166,11 @@ function defaultOnError(err) {
 
 function formatClientContext(client) {
   const parts = [];
-  if (client.origin) parts.push(client.origin);
+  if (client.origin) parts.push(String(client.origin).slice(0, MAX_ORIGIN_LENGTH));
   if (client.userAgent) parts.push(describeBrowser(client.userAgent));
-  if (client.ip) parts.push(client.ip);
+  // Checked here too: the record may have been written by an older version, or by a hub's site.
+  const ip = ipOrNull(client.ip);
+  if (ip) parts.push(ip);
   if (!parts.length) return "";
   return `Signed in to: ${parts.join(" · ")}\nIf that wasn't you, sign out and tell whoever runs this app.`;
 }

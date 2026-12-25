@@ -9,7 +9,7 @@ import { D1LoginStore } from "../src/stores/d1.js";
 import { MemoryLoginStore } from "../src/stores/memory.js";
 import { DoLoginStore, defineQrAuthStorage } from "../src/do.js";
 import { chatMember, allowlist } from "../src/gates.js";
-import { makeFakeD1, makeFakeDONamespace, makeFakeTelegram, makeRequest, cookieFrom, ALICE, MALLORY } from "./helpers.mjs";
+import { makeFakeD1, makeFakeDONamespace, makeFakeTelegram, makeRequest, cookieFrom, ALICE, MALLORY, scanOf } from "./helpers.mjs";
 
 const CHAT_ID = "-1001234567890";
 
@@ -36,14 +36,14 @@ test("scan to session: the whole happy path", async () => {
   const { auth } = setup();
 
   const { token, deepLink, svg } = await auth.beginLogin();
-  assert.equal(deepLink, `https://t.me/example_bot?start=cockpit_${token}`);
+  assert.equal(deepLink, `https://t.me/example_bot?start=cockpit_${scanOf(token)}`);
   assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
 
   // Before the scan the page just waits.
   assert.deepEqual(await (await pollOnce(auth, token)).json(), { status: "pending" });
 
   // The bot receives "/start cockpit_<token>" and confirms it.
-  const started = await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  const started = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   assert.equal(started.matched, true);
   assert.equal(started.ok, true);
 
@@ -68,8 +68,8 @@ test("the user types nothing: the deep link carries the whole credential", async
   const { deepLink, payload, token } = await auth.beginLogin();
   // Everything the flow needs is in the URL the QR encodes — no field on the page accepts input,
   // and the only thing the user's phone sends is this exact payload.
-  assert.equal(payload, `cockpit_${token}`);
-  assert.equal(auth.parseStartPayload(deepLink.split("?start=")[1]), token);
+  assert.equal(payload, `cockpit_${scanOf(token)}`);
+  assert.equal(auth.parseStartPayload(deepLink.split("?start=")[1]), scanOf(token));
 
   const html = await auth.loginPage();
   assert.equal(/<input\b/i.test(html), false, "the sign-in page must have no input fields");
@@ -79,7 +79,7 @@ test("the user types nothing: the deep link carries the whole credential", async
 test("a token is single-use: the second poll gets nothing", async () => {
   const { auth } = setup();
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
 
   assert.equal((await (await pollOnce(auth, token)).json()).status, "confirmed");
   assert.equal((await (await pollOnce(auth, token)).json()).status, "invalid");
@@ -89,8 +89,8 @@ test("a token cannot be confirmed twice", async () => {
   const { auth } = setup({ members: [ALICE.id, MALLORY.id] });
   const { token } = await auth.beginLogin();
 
-  assert.equal((await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE })).ok, true);
-  const second = await auth.handleStart({ text: `/start cockpit_${token}`, from: MALLORY });
+  assert.equal((await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE })).ok, true);
+  const second = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: MALLORY });
   assert.equal(second.ok, false);
   assert.equal(second.reason, "unknown_or_used");
 
@@ -105,14 +105,14 @@ test("an unauthorized scan is refused and does not burn the token", async () => 
   const { auth } = setup({ members: [ALICE.id] });
   const { token } = await auth.beginLogin();
 
-  const denied = await auth.handleStart({ text: `/start cockpit_${token}`, from: MALLORY });
+  const denied = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: MALLORY });
   assert.equal(denied.ok, false);
   assert.equal(denied.reason, "not_a_member");
   assert.match(denied.replyText, /not authorized/i);
 
   // Still pending — the person it was meant for can scan the very same QR.
   assert.equal((await (await pollOnce(auth, token)).json()).status, "pending");
-  assert.equal((await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE })).ok, true);
+  assert.equal((await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE })).ok, true);
 });
 
 test("expired tokens report expired, then stop existing", async () => {
@@ -131,7 +131,7 @@ test("a token that expires before the scan cannot be confirmed", async () => {
   const { token } = await auth.beginLogin();
 
   clock += 601;
-  const late = await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  const late = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   assert.equal(late.ok, false);
   assert.equal(late.reason, "unknown_or_used");
 });
@@ -155,7 +155,7 @@ test("garbage tokens never reach the store", async () => {
 test("revocation takes effect on the next request, not at cookie expiry", async () => {
   const { auth, telegram } = setup();
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   const cookie = cookieFrom(await pollOnce(auth, token), auth.cookieName);
 
   const request = makeRequest("https://app.example/", { cookie: `${auth.cookieName}=${cookie}` });
@@ -174,7 +174,7 @@ test("revocation takes effect on the next request, not at cookie expiry", async 
 test("a confirmed scan is still refused at poll time if authorization lapsed in between", async () => {
   const { auth, telegram } = setup();
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
 
   telegram.memberIds.delete(ALICE.id); // removed between the scan and the poll
 
@@ -193,13 +193,13 @@ test("one bot, several apps: namespaces do not cross", async () => {
   const { token } = await cockpit.beginLogin();
 
   // The admin app doesn't recognize the cockpit's payload at all, so its bot handler stays silent.
-  assert.equal(admin.parseStartPayload(`/start cockpit_${token}`), null);
-  assert.deepEqual(await admin.handleStart({ text: `/start cockpit_${token}`, from: ALICE }), { matched: false });
+  assert.equal(admin.parseStartPayload(`/start cockpit_${scanOf(token)}`), null);
+  assert.deepEqual(await admin.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE }), { matched: false });
 
   // And a cockpit token is invisible to the admin app's poll endpoint even by its raw value.
   assert.equal((await (await pollOnce(admin, token)).json()).status, "invalid");
 
-  assert.equal((await cockpit.handleStart({ text: `/start cockpit_${token}`, from: ALICE })).ok, true);
+  assert.equal((await cockpit.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE })).ok, true);
   assert.notEqual(cockpit.cookieName, admin.cookieName);
 });
 
@@ -233,7 +233,7 @@ test("guard on a signed-out request serves the sign-in page with a fresh QR", as
 
   const html = await first.response.text();
   assert.match(html, /<svg/);
-  const [, tokenInPage] = html.match(/"token":"([0-9a-f]{32})"/);
+  const [, tokenInPage] = html.match(/"token":"([0-9a-f]{32}\.[0-9a-f]{32})"/);
   assert.equal((await (await pollOnce(auth, tokenInPage)).json()).status, "pending");
 });
 
@@ -244,7 +244,7 @@ test("mint-time client context is captured and handed to the bot", async () => {
   });
   const { token } = await auth.beginLogin({ request });
 
-  const result = await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  const result = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   assert.equal(result.client.ip, "203.0.113.7");
   assert.equal(result.client.origin, "https://app.example");
 });
@@ -253,7 +253,7 @@ test("captureClient: false stores nothing about the browser", async () => {
   const { auth } = setup({ captureClient: false });
   const request = makeRequest("https://app.example/auth/login", { headers: { "CF-Connecting-IP": "203.0.113.7" } });
   const { token } = await auth.beginLogin({ request });
-  const record = await auth.store.get(token, "cockpit");
+  const record = await auth.store.get(scanOf(token), "cockpit");
   assert.equal(record.client, null);
 });
 
@@ -287,7 +287,7 @@ test("guard during a Telegram outage answers 503 and keeps the session, instead 
   const { auth } = setup({ telegram });
 
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   const cookie = `${auth.cookieName}=${cookieFrom(await pollOnce(auth, token), auth.cookieName)}`;
   assert.equal((await auth.guard(makeRequest("https://app.example/", { cookie }))).ok, true);
 
@@ -308,13 +308,13 @@ test("a scan during an outage tells the user to scan again, and the QR is not sp
   const { token } = await auth.beginLogin();
 
   state.down = true;
-  const during = await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  const during = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   assert.equal(during.ok, false);
   assert.equal(during.reason, "telegram_unavailable");
   assert.match(during.replyText, /scan the same QR code again/i);
 
   state.down = false;
-  const after = await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE });
+  const after = await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE });
   assert.equal(after.ok, true, "the token survived the outage");
 });
 
@@ -325,18 +325,18 @@ function redirectIn(html) {
 test("beginLogin and /auth/qr hand out a tg:// app link beside the https deep link", async () => {
   const { auth } = setup();
   const { token, appLink } = await auth.beginLogin();
-  assert.equal(appLink, `tg://resolve?domain=example_bot&start=cockpit_${token}`);
+  assert.equal(appLink, `tg://resolve?domain=example_bot&start=cockpit_${scanOf(token)}`);
   assert.equal(auth.appLinkFor(token), appLink);
 
   const body = await (await auth.handle(makeRequest("https://app.example/auth/qr"))).json();
-  assert.equal(body.appLink, `tg://resolve?domain=example_bot&start=cockpit_${body.token}`);
-  assert.equal(body.deepLink, `https://t.me/example_bot?start=cockpit_${body.token}`);
+  assert.equal(body.appLink, `tg://resolve?domain=example_bot&start=cockpit_${scanOf(body.token)}`);
+  assert.equal(body.deepLink, `https://t.me/example_bot?start=cockpit_${scanOf(body.token)}`);
 });
 
 test("by default the QR encodes the https t.me deep link", async () => {
   const { auth } = setup();
   const { token, qrLink, deepLink, svg } = await auth.beginLogin({ request: makeRequest("https://app.example/") });
-  assert.equal(deepLink, `https://t.me/example_bot?start=cockpit_${token}`);
+  assert.equal(deepLink, `https://t.me/example_bot?start=cockpit_${scanOf(token)}`);
   assert.equal(qrLink, deepLink);
   assert.equal(svg, qrSvg(deepLink));
 
@@ -349,15 +349,15 @@ test("with qrOrigin the QR encodes a scan link on that domain", async () => {
   assert.equal(auth.paths.scan, "/auth/q");
   // Whatever host the page was served from: the QR uses the configured domain.
   const { token, qrLink, svg } = await auth.beginLogin({ request: makeRequest("http://10.0.0.5:3000/") });
-  assert.equal(qrLink, `https://login.example.com/auth/q/${token}`);
+  assert.equal(qrLink, `https://login.example.com/auth/q/${scanOf(token)}`);
   assert.equal(svg, qrSvg(qrLink));
   assert.equal(auth.qrLinkFor(token), qrLink);
 
   const bare = await auth.beginLogin();
-  assert.equal(bare.qrLink, `https://login.example.com/auth/q/${bare.token}`);
+  assert.equal(bare.qrLink, `https://login.example.com/auth/q/${scanOf(bare.token)}`);
 
   const body = await (await auth.handle(makeRequest("https://app.example/auth/qr"))).json();
-  assert.equal(body.qrLink, `https://login.example.com/auth/q/${body.token}`);
+  assert.equal(body.qrLink, `https://login.example.com/auth/q/${scanOf(body.token)}`);
   assert.equal(body.svg, qrSvg(body.qrLink));
 
   const based = setup({ qrOrigin: "https://login.example.com", basePath: "/sso" }).auth;
@@ -374,18 +374,18 @@ test("the scan link sends a live code on to Telegram and changes nothing", async
   const { auth } = setup({ now: () => clock, qrOrigin: "https://app.example" });
   const { token, deepLink } = await auth.beginLogin();
 
-  const opened = await auth.handle(makeRequest(`https://app.example/auth/q/${token}`));
+  const opened = await auth.handle(makeRequest(`https://app.example/auth/q/${scanOf(token)}`));
   assert.equal(opened.status, 302);
   assert.equal(opened.headers.get("Location"), deepLink);
   assert.match(opened.headers.get("Cache-Control"), /no-store/);
 
   // Opening it twice (a link preview, a scanner that prefetches) neither confirms nor spends it.
-  assert.equal((await auth.handle(makeRequest(`https://app.example/auth/q/${token}`))).status, 302);
+  assert.equal((await auth.handle(makeRequest(`https://app.example/auth/q/${scanOf(token)}`))).status, 302);
   assert.deepEqual(await (await pollOnce(auth, token)).json(), { status: "pending" });
 
   // Once confirmed, the link no longer sends anyone to Telegram.
-  assert.equal((await auth.handleStart({ text: `/start cockpit_${token}`, from: ALICE })).ok, true);
-  const used = await auth.handle(makeRequest(`https://app.example/auth/q/${token}`));
+  assert.equal((await auth.handleStart({ text: `/start cockpit_${scanOf(token)}`, from: ALICE })).ok, true);
+  const used = await auth.handle(makeRequest(`https://app.example/auth/q/${scanOf(token)}`));
   assert.equal(used.status, 410);
   assert.equal(used.headers.get("Location"), null);
   assert.match(await used.text(), /This sign-in code has ended/);
@@ -393,7 +393,7 @@ test("the scan link sends a live code on to Telegram and changes nothing", async
   // Nor once expired.
   const late = await auth.beginLogin();
   clock += auth.tokenTtlSeconds;
-  assert.equal((await auth.handle(makeRequest(`https://app.example/auth/q/${late.token}`))).status, 410);
+  assert.equal((await auth.handle(makeRequest(`https://app.example/auth/q/${scanOf(late.token)}`))).status, 410);
 });
 
 test("the scan link refuses junk and non-GET methods", async () => {
@@ -401,7 +401,7 @@ test("the scan link refuses junk and non-GET methods", async () => {
   assert.equal((await auth.handle(makeRequest("https://app.example/auth/q/nope"))).status, 404);
   assert.equal((await auth.handle(makeRequest(`https://app.example/auth/q/${"0".repeat(32)}`))).status, 410);
   const { token } = await auth.beginLogin();
-  const post = await auth.handle(makeRequest(`https://app.example/auth/q/${token}`, { method: "POST" }));
+  const post = await auth.handle(makeRequest(`https://app.example/auth/q/${scanOf(token)}`, { method: "POST" }));
   assert.equal(post.status, 405);
   // The scan page is not the sign-in page, so it is not routed as one.
   assert.equal(await auth.handle(makeRequest("https://app.example/auth/q")), null);
@@ -480,7 +480,7 @@ test("a confirmation nobody collected before the TTL is expired, not a session",
   const response = await pollOnce(auth, token);
   assert.deepEqual(await response.json(), { status: "expired" });
   assert.equal(cookieFrom(response, auth.cookieName), null);
-  assert.equal(await auth.store.get(token, "cockpit"), null, "and it is gone");
+  assert.equal(await auth.store.get(scanOf(token), "cockpit"), null, "and it is gone");
 });
 
 test("a bring-your-own store without consume() still works", async () => {
@@ -507,7 +507,7 @@ test("the sign-in page renderer is told where the page is served from, and may b
     },
   });
   const html = await auth.loginPage({ request: makeRequest("https://app.example:8443/dashboard?x=1") });
-  assert.match(html, /^<html>[0-9a-f]{32}<\/html>$/);
+  assert.match(html, /^<html>[0-9a-f]{32}\.[0-9a-f]{32}<\/html>$/);
   assert.deepEqual(seen, ["https://app.example:8443"]);
 
   await auth.loginPage(); // no request: nothing to report, and nothing breaks

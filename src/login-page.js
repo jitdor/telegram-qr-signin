@@ -607,7 +607,8 @@ export function topBar({ branding, name, letter, host, secure = true }) {
 
 /**
  * @param {object} params
- * @param {string} params.token       The pending login token, handed to the polling script.
+ * @param {string} params.token       What the page polls with, handed to the polling script. It collects the
+ *   session, so it belongs in this page only: never in a QR, a link or a log.
  * @param {string} params.deepLink    https://t.me/<bot>?start=<payload>.
  * @param {string} [params.appLink]   tg://resolve?domain=<bot>&start=<payload> — what the button
  *   and a click on the QR open. Derived from `deepLink` when omitted.

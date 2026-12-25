@@ -7,7 +7,7 @@ import http from "node:http";
 
 import { createSiteAuth } from "../src/hub/site.js";
 import { generateSiteKey, hashSiteKey } from "../src/hub/validate.js";
-import { makeRequest, cookieFrom } from "./helpers.mjs";
+import { makeRequest, cookieFrom, scanOf } from "./helpers.mjs";
 import { ALICE, BOB, makeHub, startUpdate, webhookRequest } from "./hub-helpers.mjs";
 
 const SITE_ORIGIN = "http://localhost:3999"; // where the site's own page is served; the hub is on another port
@@ -43,9 +43,9 @@ test("a site on another machine signs a person in, using only fetch and its key"
   assert.equal(login.status, 200);
   const html = await login.text();
   assert.match(html, /Sign in to Docs/);
-  const token = html.match(/docs_([0-9a-f]{32})/)[1];
+  const token = html.match(/"token":"([0-9a-f.]+)"/)[1];
 
-  await ctx.hub.webhook(webhookRequest(startUpdate(`/start docs_${token}`, ALICE))); // Telegram calls the hub
+  await ctx.hub.webhook(webhookRequest(startUpdate(`/start docs_${scanOf(token)}`, ALICE))); // Telegram calls the hub
   const polled = await site.poll(makeRequest(`${SITE_ORIGIN}/auth/poll?token=${token}`));
   assert.deepEqual(await polled.json(), { status: "confirmed" });
   const cookie = `${site.cookieName}=${cookieFrom(polled, site.cookieName)}`;

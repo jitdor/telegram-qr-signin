@@ -9,7 +9,7 @@ import { createTelegramQrAuth } from "../src/provider.js";
 import { createSessionCodec } from "../src/session.js";
 import { MemoryLoginStore } from "../src/stores/memory.js";
 import { allowlist } from "../src/gates.js";
-import { makeFakeTelegram, makeRequest, cookieFrom, ALICE } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, cookieFrom, ALICE, scanOf } from "./helpers.mjs";
 
 function setup(options = {}) {
   return createTelegramQrAuth({
@@ -25,7 +25,7 @@ function setup(options = {}) {
 
 async function scanAndPoll(auth, query = "") {
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start demo_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start demo_${scanOf(token)}`, from: ALICE });
   return auth.poll(makeRequest(`https://auth.example/auth/poll?token=${token}${query}`));
 }
 

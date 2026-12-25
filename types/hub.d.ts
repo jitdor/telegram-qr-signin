@@ -186,8 +186,10 @@ export interface HubConfig {
   superAdmins: string | number | Array<string | number>;
   /** Signs the console's session cookie. Use a dedicated secret. */
   sessionSecret: string;
-  /** The `secret_token` you gave setWebhook. */
+  /** The `secret_token` you gave setWebhook. Required, unless `allowUnverifiedWebhook` is true. */
   webhookSecret?: string;
+  /** Do without `webhookSecret`: only when something in front already checks that updates come from Telegram. */
+  allowUnverifiedWebhook?: boolean;
   webhookPath?: string;
   adminPath?: string;
   /**

@@ -12,7 +12,7 @@ import { generateSigningKey, loadSigningKeys } from "../src/oidc/keys.js";
 import { StaticClientRegistry } from "../src/oidc/clients.js";
 import { MemoryOidcStore } from "../src/oidc/store.js";
 import { createPkcePair } from "../src/oidc/pkce.js";
-import { makeFakeTelegram, makeRequest, cookieFrom, ALICE } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, cookieFrom, ALICE, scanOf } from "./helpers.mjs";
 
 const CLIENT = { client_name: "Totally Legit Analytics", redirect_uris: ["https://analytics.example.org/callback"] };
 const PAGE = { client: CLIENT, scopes: ["openid", "profile"], session: { name: "Alice Ng" }, requestId: "req-1", csrfToken: "csrf-1", actionPath: "/consent" };
@@ -126,7 +126,7 @@ async function setup(branding) {
 
 async function signedInCookie(auth) {
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start idp_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start idp_${scanOf(token)}`, from: ALICE });
   return `${auth.cookieName}=${cookieFrom(await auth.poll(makeRequest(`${ISSUER}/auth/poll?token=${token}`)), auth.cookieName)}`;
 }
 

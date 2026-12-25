@@ -70,14 +70,14 @@ sequenceDiagram
     W->>S: create pending token
     W-->>B: sign-in page + inline QR (t.me/bot?start=app_TOKEN)
     loop every 2s
-        B->>W: GET /auth/poll?token=TOKEN
+        B->>W: GET /auth/poll?token=TOKEN.SECRET
         W-->>B: {status:"pending"}
     end
     P->>T: scan → /start app_TOKEN
     T->>W: webhook update
     W->>W: authorize(user) — group member? allowlisted?
     W->>S: mark confirmed + who scanned
-    B->>W: GET /auth/poll?token=TOKEN
+    B->>W: GET /auth/poll?token=TOKEN.SECRET
     W->>W: re-authorize, consume token
     W-->>B: {status:"confirmed"} + Set-Cookie (signed, HttpOnly)
     B->>W: GET / (with cookie)
@@ -170,7 +170,14 @@ import { createWebhookHandler } from "telegram-qr-signin/bot";
 export default { fetch: (req, env) => createWebhookHandler(auth(env), { secretToken: env.HOOK_SECRET })(req) };
 ```
 
-...or, if you already have a bot with its own `/start` handling, drop one call into it:
+`secretToken` is the `secret_token` you give `setWebhook`, and it is required: without it, anyone who
+finds the webhook's address could post an update "from" any Telegram user and be signed in as them.
+`createWebhookHandler` throws if it is missing or empty, which is also how you find out that an
+environment variable was never set. (`allowUnverifiedWebhook: true` turns the check off, for when
+something in front of it has already verified the update.)
+
+...or, if you already have a bot with its own `/start` handling, drop one call into it, once you have
+checked that the update really came from Telegram:
 
 ```js
 const signIn = await auth(env).handleStart({ text: message.text, from: message.from });
@@ -182,6 +189,11 @@ if (signIn.matched) {
 
 `handleStart` returns `{ matched: false }` for anything that isn't a sign-in link for **this**
 namespace, so one bot can front several apps without them colliding.
+
+Only a person in a private chat with the bot can sign in, which is where a scan always leads.
+`createWebhookHandler` ignores sign-in links sent in groups, and `handleStart` and `confirm` refuse bot
+accounts (`reason: "not_a_person"`), because Telegram gives every anonymous group admin the same one.
+If you call `handleStart` yourself, skip messages whose `chat.type` is not `"private"`.
 
 A bot has only one webhook, though, so with several apps the question is who receives it. For that,
 and for managing who may enter which app, see [One bot, many sites](#one-bot-many-sites-the-hub).
@@ -544,7 +556,8 @@ Or replace the page entirely:
 returns an HTML string (or a promise of one). `origin` is where the page is being served from; `site`
 (`{ name, host }`, supplied by the [hub](#one-bot-many-sites-the-hub)) is the pass's name and address,
 and `name` becomes the title "Sign in to <name>" unless you set `branding.title`. The contract a replacement must keep is polling `pollPath` and handling the
-five statuses in `POLL_STATUSES`: `pending` · `confirmed` · `expired` · `invalid` · `denied`. The
+six statuses in `POLL_STATUSES`: `pending` · `confirmed` · `expired` · `invalid` · `denied` ·
+`unavailable` (a 503: your gate could not decide just now, so keep polling as for `pending`). The
 built-in page's polling script is exported, so a custom page only needs to supply markup:
 
 ```js
@@ -571,7 +584,14 @@ as above; `pollScript` already makes its own values safe inside `<script>`.
 Rendering your own UI entirely? `GET /auth/qr` returns
 `{ token, deepLink, appLink, qrLink, svg, expiresIn, pollPath }` as JSON, or call
 `auth.beginLogin({ request })` directly. If you draw the QR yourself, encode `qrLink`, not
-`deepLink`.
+`deepLink`, and never `token`: that is what collects the session, and it belongs to this browser alone.
+What the QR carries, which anyone looking at the screen can read, is in `payload` and the links.
+
+Poll with `fetch`, not by navigating: `/auth/poll` answers 403 to a page load, a frame or another site,
+since it can set the session cookie (see [Security model](#security-model)).
+
+The sign-in page cannot be shown inside a frame. If yours has to be, say where:
+`frameAncestors: "'self'"` or `"https://portal.example.com"` (any CSP `frame-ancestors` value).
 
 ### Returning to the page that was asked for
 
@@ -805,9 +825,17 @@ What this package does:
 - **One-time tokens.** 128 bits of `crypto.getRandomValues`, deleted the moment they are redeemed.
   A spent token is indistinguishable from one that never existed.
 - **Short TTL.** 10 minutes by default (`tokenTtlSeconds`).
-- **The token never leaves the server until it is scanned.** The QR is rendered server-side as
-  inline SVG — no client-side QR library, no `api.qrserver.com`, no image CDN holding your
-  credentials in its logs.
+- **Seeing the QR is not enough to use it.** The browser polls with a second secret that is not in the
+  QR, the link or the chat, so someone who photographs the screen cannot collect the sign-in of the
+  person who scans it. The secret is derived from `session.secret`, so there is nothing more to store.
+- **The QR is rendered server-side** as inline SVG — no client-side QR library, no `api.qrserver.com`,
+  no image CDN with your sign-ins in its logs.
+- **Forged updates are refused.** The bot's webhook will not run without the secret Telegram sends.
+- **Nobody can be signed in by a link.** `/auth/poll` sets a cookie only for the sign-in page's own
+  `fetch`, so a link to a sign-in someone else approved cannot move you into their account.
+- **No framing.** Sign-in, consent and error pages send `frame-ancestors 'none'` and `X-Frame-Options`.
+- **An outage is not a refusal.** A gate that answers `transient: true` leaves the sign-in, the session
+  and the QR as they were, to be tried again.
 - **Refused scans don't burn the token.** Authorization runs before confirmation, so a wrong person
   scanning your QR doesn't force you to refresh it.
 - **Signed, `HttpOnly`, `Secure`, `SameSite=Lax` cookies**, verified with a constant-time compare.
@@ -838,7 +866,9 @@ Mitigations here, and their honest limits:
    origin, browser, IP — captured when the QR was minted (`captureClient`, on by default). Someone
    who scans a QR while sitting at their own laptop and is told they just signed into
    `https://not-your-app.example` from `Chrome on Windows` in another country has a real chance of
-   noticing. This costs nothing and is on by default.
+   noticing. This costs nothing and is on by default. The IP is shown only if it looks like one, so a
+   made-up header cannot put words in the message; away from Cloudflare it is still only as true as
+   the `X-Forwarded-For` your proxy sends.
 3. **A tight TTL** shrinks the window for a QR harvested and re-displayed later.
 4. **A gate that means something.** `chatMember` limits the blast radius to people already in your
    group.
@@ -860,6 +890,9 @@ session: { secret: env.SESSION_SECRET }
 
 Otherwise rotating your bot token signs every user out, and any other component that derives an
 HMAC from that token is one implementation mistake away from your session key.
+
+Use the same one wherever `/auth/*` is served: it also makes the secret the sign-in page polls with.
+The bot half does not need it.
 
 ### What this package deliberately does not do
 
@@ -904,6 +937,7 @@ createTelegramQrAuth({
   pollIntervalMs: 2000,
   captureClient: true,       // record origin/IP/UA at mint time for the bot's message
   allowAssertions: false,    // let non-browser clients get the session in the body, not a cookie
+  frameAncestors: "'none'",  // who may show the sign-in page in a frame (a CSP frame-ancestors value)
   claims: (user) => ({}),    // extra signed cookie claims — keep small, signed not encrypted
   branding, qr, renderLoginPage, now,
 });
@@ -924,7 +958,7 @@ Returned object:
 | `scan(request)`         | web     | The `/auth/q/<token>` endpoint, ditto                  |
 | `paths`                 | web     | `{ poll, login, logout, qr, scan, fonts, preview }`    |
 | `handleStart({text,from})` | bot  | Parse + confirm + a reply string                       |
-| `confirm({token,user})` | bot     | The raw confirm, for custom bot flows                  |
+| `confirm({token,user})` | bot     | The raw confirm, for custom bot flows: `{ok, reason, user, transient?}` |
 | `parseStartPayload(text)` | bot   | Token for this namespace, or `null`                    |
 | `store` `telegram` `session` `authorize` | both | Escape hatches                        |
 

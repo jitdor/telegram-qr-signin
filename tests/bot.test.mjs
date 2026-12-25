@@ -6,7 +6,7 @@ import { createStartHandler, createWebhookHandler } from "../src/bot.js";
 import { MemoryLoginStore } from "../src/stores/memory.js";
 import { allowlist } from "../src/gates.js";
 import { TelegramClient } from "../src/telegram.js";
-import { makeFakeTelegram, makeRequest, ALICE, MALLORY } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, ALICE, MALLORY, scanOf } from "./helpers.mjs";
 
 function setup(options = {}) {
   const telegram = makeFakeTelegram({ members: [ALICE.id] });
@@ -31,7 +31,7 @@ test("the start handler confirms, replies, and tidies up after itself", async ()
   const handle = createStartHandler(auth);
   const { token } = await auth.beginLogin();
 
-  assert.equal(await handle(messageUpdate(`/start cockpit_${token}`)), true);
+  assert.equal(await handle(messageUpdate(`/start cockpit_${scanOf(token)}`)), true);
 
   const sent = telegram.calls.find((call) => call.method === "sendMessage");
   assert.match(sent.payload.text, /signed in/i);
@@ -61,11 +61,11 @@ test("a rejected scan gets told why, and the token stays usable", async () => {
   const handle = createStartHandler(auth);
   const { token } = await auth.beginLogin();
 
-  assert.equal(await handle(messageUpdate(`/start cockpit_${token}`, MALLORY)), true);
+  assert.equal(await handle(messageUpdate(`/start cockpit_${scanOf(token)}`, MALLORY)), true);
   const sent = telegram.calls.find((call) => call.method === "sendMessage");
   assert.match(sent.payload.text, /not authorized/i);
 
-  assert.equal((await auth.store.get(token, "cockpit")).status, "pending");
+  assert.equal((await auth.store.get(scanOf(token), "cockpit")).status, "pending");
 });
 
 test("the success message says what is being signed into", async () => {
@@ -76,7 +76,7 @@ test("the success message says what is being signed into", async () => {
   });
   const { token } = await auth.beginLogin({ request });
 
-  await handle(messageUpdate(`/start cockpit_${token}`));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`));
   const text = telegram.calls.find((call) => call.method === "sendMessage").payload.text;
   assert.match(text, /https:\/\/cockpit\.example/);
   assert.match(text, /Chrome on macOS/);
@@ -89,7 +89,7 @@ test("client context can be suppressed", async () => {
   const handle = createStartHandler(auth, { showClientContext: false });
   const { token } = await auth.beginLogin({ request: makeRequest("https://cockpit.example/", { headers: { "CF-Connecting-IP": "203.0.113.7" } }) });
 
-  await handle(messageUpdate(`/start cockpit_${token}`));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`));
   assert.equal(/203\.0\.113\.7/.test(telegram.calls.find((c) => c.method === "sendMessage").payload.text), false);
 });
 
@@ -101,8 +101,8 @@ test("a failed message delete never fails the sign-in", async () => {
   const handle = createStartHandler(auth);
   const { token } = await auth.beginLogin();
 
-  assert.equal(await handle(messageUpdate(`/start cockpit_${token}`)), true);
-  assert.equal((await auth.store.get(token, "cockpit")).status, "confirmed");
+  assert.equal(await handle(messageUpdate(`/start cockpit_${scanOf(token)}`)), true);
+  assert.equal((await auth.store.get(scanOf(token), "cockpit")).status, "confirmed");
 });
 
 test("onSignIn fires only on success", async () => {
@@ -111,36 +111,39 @@ test("onSignIn fires only on success", async () => {
   const handle = createStartHandler(auth, { onSignIn: (user) => signedIn.push(user.id) });
 
   const { token } = await auth.beginLogin();
-  await handle(messageUpdate(`/start cockpit_${token}`, MALLORY));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`, MALLORY));
   assert.deepEqual(signedIn, []);
 
-  await handle(messageUpdate(`/start cockpit_${token}`, ALICE));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`, ALICE));
   assert.deepEqual(signedIn, [ALICE.id]);
 });
+
+const SECRET = "s3cret";
+const SIGNED = { "X-Telegram-Bot-Api-Secret-Token": SECRET };
 
 test("the webhook handler checks Telegram's secret token", async () => {
   const { auth } = setup();
   const handle = createWebhookHandler(auth, { secretToken: "s3cret" });
   const { token } = await auth.beginLogin();
 
-  const body = JSON.stringify(messageUpdate(`/start cockpit_${token}`));
+  const body = JSON.stringify(messageUpdate(`/start cockpit_${scanOf(token)}`));
   const post = (headers) => new Request("https://bot.example/webhook", { method: "POST", headers, body });
 
   assert.equal((await handle(post({}))).status, 403);
   assert.equal((await handle(post({ "X-Telegram-Bot-Api-Secret-Token": "wrong" }))).status, 403);
-  assert.equal((await auth.store.get(token, "cockpit")).status, "pending");
+  assert.equal((await auth.store.get(scanOf(token), "cockpit")).status, "pending");
 
   assert.equal((await handle(post({ "X-Telegram-Bot-Api-Secret-Token": "s3cret" }))).status, 200);
-  assert.equal((await auth.store.get(token, "cockpit")).status, "confirmed");
+  assert.equal((await auth.store.get(scanOf(token), "cockpit")).status, "confirmed");
 });
 
 test("the webhook handler acks anything Telegram sends, so nothing gets retried forever", async () => {
   const { auth } = setup();
   const unhandled = [];
-  const handle = createWebhookHandler(auth, { onUnhandled: (update) => unhandled.push(update) });
+  const handle = createWebhookHandler(auth, { secretToken: SECRET, onUnhandled: (update) => unhandled.push(update) });
 
-  assert.equal((await handle(new Request("https://bot.example/webhook", { method: "POST", body: "{}" }))).status, 200);
-  assert.equal((await handle(new Request("https://bot.example/webhook", { method: "POST", body: "not json" }))).status, 400);
+  assert.equal((await handle(new Request("https://bot.example/webhook", { method: "POST", headers: SIGNED, body: "{}" }))).status, 200);
+  assert.equal((await handle(new Request("https://bot.example/webhook", { method: "POST", headers: SIGNED, body: "not json" }))).status, 400);
   assert.equal((await handle(new Request("https://bot.example/webhook", { method: "GET" }))).status, 405);
   assert.equal(unhandled.length, 1);
 });
@@ -157,7 +160,7 @@ test("a bring-your-own client only needs call()", async () => {
   const handle = createStartHandler(auth, { telegram: minimal });
   const { token } = await auth.beginLogin();
 
-  assert.equal(await handle(messageUpdate(`/start cockpit_${token}`)), true);
+  assert.equal(await handle(messageUpdate(`/start cockpit_${scanOf(token)}`)), true);
   assert.deepEqual(calls, ["sendMessage", "deleteMessage"]);
 });
 
@@ -189,22 +192,22 @@ test("a failed reply still acks the webhook, so later sign-ins are not queued be
     throw new Error("Telegram API sendMessage failed: 502");
   };
   const errors = [];
-  const handle = createWebhookHandler(auth, { onError: (err, update) => errors.push({ err, update }) });
-  const post = (update) => new Request("https://bot.example/webhook", { method: "POST", body: JSON.stringify(update) });
+  const handle = createWebhookHandler(auth, { secretToken: SECRET, onError: (err, update) => errors.push({ err, update }) });
+  const post = (update) => new Request("https://bot.example/webhook", { method: "POST", headers: SIGNED, body: JSON.stringify(update) });
 
   const first = await auth.beginLogin();
-  const response = await handle(post(messageUpdate(`/start cockpit_${first.token}`)));
+  const response = await handle(post(messageUpdate(`/start cockpit_${scanOf(first.token)}`)));
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "ok");
-  assert.equal((await auth.store.get(first.token, "cockpit")).status, "confirmed", "the confirm happened before the reply");
+  assert.equal((await auth.store.get(scanOf(first.token), "cockpit")).status, "confirmed", "the confirm happened before the reply");
   assert.equal(errors.length, 1);
   assert.match(errors[0].err.message, /502/);
   assert.equal(errors[0].update.message.message_id, 55);
 
   // The next update is not stuck behind the failed one.
   const second = await auth.beginLogin();
-  assert.equal((await handle(post(messageUpdate(`/start cockpit_${second.token}`, ALICE, 56)))).status, 200);
-  assert.equal((await auth.store.get(second.token, "cockpit")).status, "confirmed");
+  assert.equal((await handle(post(messageUpdate(`/start cockpit_${scanOf(second.token)}`, ALICE, 56)))).status, 200);
+  assert.equal((await auth.store.get(scanOf(second.token), "cockpit")).status, "confirmed");
 });
 
 test("an onError that throws, or the default console.error, still acks", async (t) => {
@@ -212,21 +215,22 @@ test("an onError that throws, or the default console.error, still acks", async (
   telegram.sendMessage = async () => {
     throw new Error("down");
   };
-  const post = (update) => new Request("https://bot.example/webhook", { method: "POST", body: JSON.stringify(update) });
+  const post = (update) => new Request("https://bot.example/webhook", { method: "POST", headers: SIGNED, body: JSON.stringify(update) });
 
   const throwing = createWebhookHandler(auth, {
+    secretToken: SECRET,
     onError: () => {
       throw new Error("reporter broke");
     },
   });
   const a = await auth.beginLogin();
-  assert.equal((await throwing(post(messageUpdate(`/start cockpit_${a.token}`)))).status, 200);
+  assert.equal((await throwing(post(messageUpdate(`/start cockpit_${scanOf(a.token)}`)))).status, 200);
 
   const logged = [];
   t.mock.method(console, "error", (...args) => logged.push(args));
-  const byDefault = createWebhookHandler(auth);
+  const byDefault = createWebhookHandler(auth, { secretToken: SECRET });
   const b = await auth.beginLogin();
-  assert.equal((await byDefault(post(messageUpdate(`/start cockpit_${b.token}`)))).status, 200);
+  assert.equal((await byDefault(post(messageUpdate(`/start cockpit_${scanOf(b.token)}`)))).status, 200);
   assert.equal(logged.length, 1);
 });
 
@@ -234,12 +238,13 @@ test("an onUnhandled that throws is reported and acked too", async () => {
   const { auth } = setup();
   const errors = [];
   const handle = createWebhookHandler(auth, {
+    secretToken: SECRET,
     onUnhandled: () => {
       throw new Error("app bot broke");
     },
     onError: (err) => errors.push(err),
   });
-  const response = await handle(new Request("https://bot.example/webhook", { method: "POST", body: JSON.stringify(messageUpdate("hello")) }));
+  const response = await handle(new Request("https://bot.example/webhook", { method: "POST", headers: SIGNED, body: JSON.stringify(messageUpdate("hello")) }));
   assert.equal(response.status, 200);
   assert.equal(errors.length, 1);
 });
@@ -262,7 +267,7 @@ async function signInFrom(userAgent, options) {
   const handle = createStartHandler(auth, options);
   const request = makeRequest("https://cockpit.example/auth/login", { headers: userAgent ? { "User-Agent": userAgent } : {} });
   const { token } = await auth.beginLogin({ request });
-  await handle(messageUpdate(`/start cockpit_${token}`));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`));
   return telegram.calls.find((call) => call.method === "sendMessage").payload.text;
 }
 
@@ -304,7 +309,7 @@ test("a refusal gets no hint: there is nothing to go back to", async () => {
   const { auth, telegram } = setup();
   const handle = createStartHandler(auth);
   const { token } = await auth.beginLogin({ request: makeRequest("https://cockpit.example/", { headers: { "User-Agent": UA.iphoneSafari } }) });
-  await handle(messageUpdate(`/start cockpit_${token}`, MALLORY));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`, MALLORY));
   assert.doesNotMatch(telegram.calls.find((call) => call.method === "sendMessage").payload.text, /To go back/);
 });
 
@@ -312,7 +317,7 @@ test("a sign-in that recorded no client has no hint to give", async () => {
   const { auth, telegram } = setup({ captureClient: false });
   const handle = createStartHandler(auth);
   const { token } = await auth.beginLogin({ request: makeRequest("https://cockpit.example/", { headers: { "User-Agent": UA.iphoneSafari } }) });
-  await handle(messageUpdate(`/start cockpit_${token}`));
+  await handle(messageUpdate(`/start cockpit_${scanOf(token)}`));
   assert.doesNotMatch(telegram.calls.find((call) => call.method === "sendMessage").payload.text, /To go back/);
 });
 

@@ -270,6 +270,8 @@ export interface Branding {
   botBadTokenText?: string;
   botExpiredText?: string;
   botDeniedText?: string;
+  /** The bot's reply when the gate could not decide (an outage), other than Telegram being unreachable. */
+  botUnavailableText?: string;
 }
 
 export interface QrOptions {
@@ -332,10 +334,16 @@ export interface TelegramQrAuthConfig {
   claims?: (user: AuthUser) => Record<string, unknown>;
   captureClient?: boolean;
   allowAssertions?: boolean;
+  /**
+   * Who may show the sign-in page in a frame, as a CSP `frame-ancestors` value: "'self'",
+   * "https://portal.example.com". Default "'none'".
+   */
+  frameAncestors?: string;
   now?: () => number;
 }
 
 export interface RenderLoginPageParams {
+  /** What the page polls with. It collects the session, so keep it in the page: never in a QR, a link or a log. */
   token: string;
   /** https://t.me/<bot>?start=<payload>. */
   deepLink: string;
@@ -373,6 +381,10 @@ export interface SessionClaims extends Record<string, unknown> {
 }
 
 export interface BeginLoginResult {
+  /**
+   * What this browser polls with. It collects the session, so keep it to this browser: never in a QR,
+   * a link or a log. What the QR carries, and anyone may see, is `payload`.
+   */
   token: string;
   /** https://t.me/<bot>?start=<payload> */
   deepLink: string;
@@ -390,6 +402,8 @@ export interface ConfirmResult {
   reason: string | null;
   user: AuthUser | null;
   client?: ClientContext | null;
+  /** On a refusal: the gate could not decide, so scanning the same QR again may work. */
+  transient?: boolean;
 }
 
 export type GuardResult =
@@ -437,6 +451,7 @@ export interface TelegramQrAuth {
 }
 
 export declare function createTelegramQrAuth(config: TelegramQrAuthConfig): TelegramQrAuth;
+/** "pending" | "confirmed" | "expired" | "invalid" | "denied" | "unavailable" (503: keep polling) */
 export declare const POLL_STATUSES: readonly string[];
 /** "X-Telegram-Qr-Auth" — set to "login" on every sign-in page response. */
 export declare const LOGIN_PAGE_HEADER: string;
@@ -456,7 +471,10 @@ export declare function createStartHandler(auth: TelegramQrAuth, options?: Start
 export declare function createWebhookHandler(
   auth: TelegramQrAuth,
   options?: StartHandlerOptions & {
+    /** The `secret_token` given to setWebhook. Required, unless `allowUnverifiedWebhook` is true. */
     secretToken?: string;
+    /** Accept updates with no secret: only when something in front already checks they come from Telegram. */
+    allowUnverifiedWebhook?: boolean;
     onUnhandled?: (update: any) => void | Promise<void>;
     /** Called when handling an update throws. Defaults to console.error; the webhook still answers 200. */
     onError?: (err: unknown, update: any) => void | Promise<void>;

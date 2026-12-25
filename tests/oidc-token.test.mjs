@@ -12,7 +12,7 @@ import { generateSigningKey, loadSigningKeys } from "../src/oidc/keys.js";
 import { StaticClientRegistry } from "../src/oidc/clients.js";
 import { MemoryOidcStore } from "../src/oidc/store.js";
 import { createPkcePair } from "../src/oidc/pkce.js";
-import { makeFakeTelegram, makeRequest, cookieFrom, ALICE } from "./helpers.mjs";
+import { makeFakeTelegram, makeRequest, cookieFrom, ALICE, scanOf } from "./helpers.mjs";
 
 const ISSUER = "https://auth.example.com";
 const PUBLIC_REDIRECT = "https://app-a.example.com/callback";
@@ -63,7 +63,7 @@ async function setup(overrides = {}) {
 
 async function signIn(auth) {
   const { token } = await auth.beginLogin();
-  await auth.handleStart({ text: `/start idp_${token}`, from: ALICE });
+  await auth.handleStart({ text: `/start idp_${scanOf(token)}`, from: ALICE });
   const response = await auth.poll(makeRequest(`${ISSUER}/auth/poll?token=${token}`));
   return `${auth.cookieName}=${cookieFrom(response, auth.cookieName)}`;
 }

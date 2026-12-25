@@ -361,6 +361,9 @@ ask for access.
 
 ## What protects the console
 
+- **The webhook secret.** `createHub` refuses to start without `webhookSecret`. Without it, anyone could
+  post a made-up scan "from" a super admin. (`allowUnverifiedWebhook: true` turns this off, for when
+  something in front of the hub already verifies updates.)
 - **Sign-in** is the QR flow, under the reserved namespace `hub-admin` (no site can be registered
   under it), and the "is a super admin" check runs on **every** request. Removing an admin ends
   their console session on its next click.
@@ -408,6 +411,8 @@ ask for access.
 - **Other bot features.** The hub owns the webhook, so a bot that also does other things should
   pass those updates through `onUnhandled`, or call `hub.handleUpdate(update)` from the framework
   that already owns the webhook — it resolves `true` for a sign-in and `false` for anything else.
+  Check that framework's updates come from Telegram, and still set `webhookSecret` (any long random
+  string): the hub's own webhook address exists either way.
 
 ## What it does not do
 
@@ -457,7 +462,7 @@ createHub({
   superAdmins,               // required, at least one: "111,222" or [111, 222]
   sessionSecret,             // required — the console's cookie secret; not the bot token
 
-  webhookSecret,             // the secret_token given to setWebhook — set it
+  webhookSecret,             // required — the secret_token given to setWebhook
   webhookPath: "/telegram/webhook",
   adminPath: "/admin",
   apiPath: "/hub-api",       // where sites call the hub; a site's `hub.url` is this on the hub's address
